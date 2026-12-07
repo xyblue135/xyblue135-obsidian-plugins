@@ -1,0 +1,193 @@
+/* xyblue135 · 快速查找 —— 面板样式
+ * 全部走 Obsidian 主题变量，浅色/深色自动适配，不写死颜色。 */
+
+.qf-modal {
+    width: min(760px, 94vw);
+    max-width: 94vw;
+}
+
+.qf-modal .modal-content.qf-container {
+    padding: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    max-height: min(78vh, 720px);
+}
+
+/* ---------------- 顶部输入 ---------------- */
+
+.qf-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 14px 16px 10px;
+    border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.qf-modal .qf-input {
+    flex: 1;
+    font-size: 16px;
+    line-height: 1.6;
+    padding: 6px 2px;
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    color: var(--text-normal);
+}
+
+.qf-modal .qf-input:focus {
+    border: none;
+    box-shadow: none;
+    outline: none;
+}
+
+.qf-modal .qf-input::placeholder {
+    color: var(--text-faint);
+    font-size: 14px;
+}
+
+.qf-count {
+    flex: 0 0 auto;
+    font-size: 12px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+/* ---------------- 结果列表 ---------------- */
+
+.qf-list {
+    flex: 1 1 auto;
+    overflow-y: auto;
+    padding: 6px 8px 8px;
+}
+
+.qf-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 7px 10px;
+    border-radius: var(--radius-s, 6px);
+    cursor: pointer;
+    border-left: 2px solid transparent;
+}
+
+.qf-row:hover {
+    background: var(--background-modifier-hover);
+}
+
+.qf-row.is-active {
+    background: var(--background-modifier-hover);
+    border-left-color: var(--interactive-accent);
+}
+
+/* 状态点：done 绿 / undone 红 / open 黄 / unopen 灰白 */
+.qf-dot {
+    flex: 0 0 auto;
+    width: 8px;
+    height: 8px;
+    margin-top: 7px;
+    border-radius: 50%;
+    background: var(--text-faint);
+}
+
+.qf-dot.is-none {
+    background: transparent;
+    box-shadow: inset 0 0 0 1px var(--background-modifier-border-hover);
+}
+
+.qf-dot[data-status="done"] { background: #2ea44f; }
+.qf-dot[data-status="undone"] { background: #e5484d; }
+.qf-dot[data-status="open"] { background: #d9a400; }
+.qf-dot[data-status="unopen"] { background: #9aa4b2; }
+
+.qf-main {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.qf-name {
+    font-size: 14px;
+    color: var(--text-normal);
+    line-height: 1.5;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.qf-name mark.qf-hit {
+    background: transparent;
+    color: var(--text-accent);
+    font-weight: var(--font-bold, 600);
+}
+
+.qf-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 2px;
+    font-size: 11.5px;
+    color: var(--text-muted);
+    line-height: 1.4;
+}
+
+.qf-meta .qf-dir,
+.qf-meta .qf-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 46%;
+}
+
+.qf-meta .qf-tag {
+    color: var(--text-faint);
+    font-size: 11px;
+}
+
+.qf-badge {
+    padding: 0 5px;
+    border-radius: 3px;
+    background: var(--background-modifier-border);
+    color: var(--text-muted);
+    font-size: 10.5px;
+}
+
+/* ---------------- 空态 / 底部 ---------------- */
+
+.qf-empty {
+    padding: 36px 16px;
+    text-align: center;
+    color: var(--text-muted);
+    font-size: 13px;
+    line-height: 1.7;
+}
+
+.qf-foot {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding: 8px 16px;
+    border-top: 1px solid var(--background-modifier-border);
+    background: var(--background-secondary);
+    font-size: 11px;
+    color: var(--text-faint);
+}
+
+.qf-foot span {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    white-space: nowrap;
+}
+
+.qf-modal .qf-foot kbd {
+    padding: 1px 4px;
+    border-radius: 3px;
+    border: 1px solid var(--background-modifier-border-hover);
+    background: var(--background-primary);
+    font-family: var(--font-monospace);
+    font-size: 10px;
+    box-shadow: none;
+}

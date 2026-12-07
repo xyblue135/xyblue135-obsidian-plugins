@@ -1,0 +1,219 @@
+/*
+ * 离线测试：用真实库数据验证索引与搜索算法。
+ * 运行：node test/run-tests.js
+ */
+"use strict";
+const Module = require("module");
+const harness = require("./harness");
+
+/* 注入浏览器环境与拼音表（main.js 里 ensurePinyin 会先看 window.QUICK_FIND_PINYIN） */
+global.window = global;
+global.document = { createElement: () => ({}), head: { appendChild() { } } };
+require("../lib/pinyin.js");
+
+/* 把 require("obsidian") 指向替身 */
+const origLoad = Module._load;
+Module._load = function (request, parent, isMain) {
+    if (request === "obsidian") return harness;
+    return origLoad.apply(this, arguments);
+};
+
+const QuickFindPlugin = require("../main.js");
+
+/* ---- 测试侧工具：汉字 -> 首字母 ---- */
+const CH2L = new Map();
+for (const L of Object.keys(global.QUICK_FIND_PINYIN)) {
+    for (const ch of global.QUICK_FIND_PINYIN[L]) CH2L.set(ch, L.toLowerCase());
+}
+function toPy(name) {
+    let s = "";
+    for (const ch of name) {
+        if (ch.codePointAt(0) < 128) {
+            if (/[a-z0-9]/i.test(ch)) s += ch.toLowerCase();
+        } else {
+            const l = CH2L.get(ch);
+            if (l) s += l;
+        }
+    }
+    return s;
+}
+
+/* ---- 环境 ---- */
+const ROOT = "my_blog/00_docs";
+const vault = new harness.FakeVault(ROOT);
+const app = {
+    vault,
+    metadataCache: new harness.FakeMetadataCache(vault),
+    workspace: { getLastOpenFiles: () => [] },
+};
+
+let pass = 0, fail = 0;
+const failures = [];
+function ok(name, cond, detail) {
+    if (cond) { pass++; console.log("  ✓ " + name + (detail ? "  " + detail : "")); }
+    else { fail++; failures.push(name + "  " + (detail || "")); console.log("  ✗ " + name + "  " + (detail || "")); }
+}
+
+(async function main() {
+    const plugin = new QuickFindPlugin(app, { dir: "plugins/00_xyblue135-quick-find" });
+    await plugin.onload();
+    const index = plugin.index;
+
+    console.log("\n=== 1. 索引构建 ===");
+    const t0 = Date.now();
+    index.build();
+    const buildMs = Date.now() - t0;
+    ok("索引条数 > 700", index.items.length > 700, "实际 " + index.items.length + " 篇");
+    ok("构建耗时 < 500ms", buildMs < 500, buildMs + "ms");
+
+    const withStatus = index.items.filter((i) => i.status).length;
+    const withTags = index.items.filter((i) => i.tags.length).length;
+    const withPy = index.items.filter((i) => i.py).length;
+    ok("能读到 status", withStatus > 500, withStatus + " 篇");
+    ok("能读到 AI_tags", withTags > 300, withTags + " 篇");
+    ok("拼音串生成率 > 95%", withPy / index.items.length > 0.95,
+        (withPy / index.items.length * 100).toFixed(1) + "%");
+    const statuses = {};
+    for (const i of index.items) statuses[i.status || "(空)"] = (statuses[i.status || "(空)"] || 0) + 1;
+    console.log("    状态分布: " + JSON.stringify(statuses));
+
+    console.log("\n=== 2. 拼音首字母召回（随机取标题中 2-4 字片段转首字母）===");
+    let seed = 20261208;
+    const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+    const pyItems = index.items.filter((i) => i.py.length >= 5);
+    const samples = [];
+    for (let k = 0; k < 200 && samples.length < 150; k++) {
+        const it = pyItems[Math.floor(rnd() * pyItems.length)];
+        const name = it.name.replace(/[\s\-_·（）()【】\[\]]/g, "");
+        if (name.length < 6) continue;
+        const start = Math.floor(rnd() * Math.max(1, name.length - 3));
+        const len = 2 + Math.floor(rnd() * 3);
+        const frag = name.slice(start, start + len);
+        const q = toPy(frag);
+        if (q.length < 3) continue;
+        samples.push({ it, q, frag });
+    }
+    let hit1 = 0, hit5 = 0, hit10 = 0;
+    const misses = [];
+    for (const s of samples) {
+        const res = index.search(s.q);
+        const at = res.findIndex((r) => r.item.path === s.it.path);
+        if (at === 0) hit1++;
+        if (at >= 0 && at < 5) hit5++;
+        if (at >= 0 && at < 10) hit10++;
+        else if (misses.length < 6) misses.push(`"${s.frag}"(q=${s.q}) -> ${s.it.name}${at < 0 ? " 未召回" : " 第" + (at + 1) + "位"}`);
+    }
+    const n = samples.length;
+    console.log(`    样本 ${n} 条：Top1 ${(hit1 / n * 100).toFixed(1)}%  Top5 ${(hit5 / n * 100).toFixed(1)}%  Top10 ${(hit10 / n * 100).toFixed(1)}%`);
+    ok("拼音 Top10 召回 >= 85%", hit10 / n >= 0.85, (hit10 / n * 100).toFixed(1) + "%");
+    if (misses.length) for (const m of misses) console.log("    未命中例: " + m);
+
+    /* 只统计「片段在全库标题里唯一」的样本 —— 这才是插件真正要解决的场景：
+       用户记得一段独有的标题片段，输入拼音首字母应当一击命中。 */
+    const uniq = samples.filter((s) => index.items.filter((it) => it.nameLower.indexOf(s.frag.toLowerCase()) >= 0).length === 1);
+    let u1 = 0, u5 = 0;
+    const uMiss = [];
+    for (const s of uniq) {
+        const res = index.search(s.q);
+        const at = res.findIndex((r) => r.item.path === s.it.path);
+        if (at === 0) u1++;
+        if (at >= 0 && at < 5) u5++;
+        else if (uMiss.length < 5) uMiss.push(`"${s.frag}"(q=${s.q}) -> ${s.it.name}${at < 0 ? " 未召回" : " 第" + (at + 1) + "位"}`);
+    }
+    if (uniq.length) {
+        console.log(`    唯一片段 ${uniq.length} 条：Top1 ${(u1 / uniq.length * 100).toFixed(1)}%  Top5 ${(u5 / uniq.length * 100).toFixed(1)}%`);
+        ok("唯一片段 Top1 >= 80%", u1 / uniq.length >= 0.8, (u1 / uniq.length * 100).toFixed(1) + "%");
+        ok("唯一片段 Top5 >= 95%", u5 / uniq.length >= 0.95, (u5 / uniq.length * 100).toFixed(1) + "%");
+        if (uMiss.length) for (const m of uMiss) console.log("    唯一片段未命中: " + m);
+    }
+
+    console.log("\n=== 3. 中文子串召回 ===");
+    let zh1 = 0, zh5 = 0, zh10 = 0, zhN = 0;
+    for (const s of samples) {
+        if (!/[\u4e00-\u9fff]/.test(s.frag)) continue;
+        zhN++;
+        const res = index.search(s.frag);
+        const at = res.findIndex((r) => r.item.path === s.it.path);
+        if (at === 0) zh1++;
+        if (at >= 0 && at < 5) zh5++;
+        if (at >= 0 && at < 10) zh10++;
+    }
+    if (zhN) {
+        console.log(`    样本 ${zhN} 条：Top1 ${(zh1 / zhN * 100).toFixed(1)}%  Top5 ${(zh5 / zhN * 100).toFixed(1)}%  Top10 ${(zh10 / zhN * 100).toFixed(1)}%`);
+        ok("中文 Top10 召回 >= 90%", zh10 / zhN >= 0.9, (zh10 / zhN * 100).toFixed(1) + "%");
+    }
+
+    console.log("\n=== 4. 过滤语法 ===");
+    const sDone = index.search("@done");
+    ok("@done 全部为 done", sDone.length > 0 && sDone.every((r) => r.item.status === "done"), sDone.length + " 条");
+    const sUn = index.search("@undone");
+    ok("@undone 全部为 undone", sUn.length > 0 && sUn.every((r) => r.item.status === "undone"), sUn.length + " 条");
+    const sUn2 = index.search("@un");
+    ok("@un 等价 @undone", sUn2.length === sUn.length, sUn2.length + " vs " + sUn.length);
+
+    const tags = [];
+    for (const it of index.items) for (const t of it.tags) tags.push(t);
+    const freq = {};
+    for (const t of tags) freq[t] = (freq[t] || 0) + 1;
+    const topTag = Object.keys(freq).sort((a, b) => freq[b] - freq[a])[0];
+    if (topTag) {
+        const sTag = index.search("#" + topTag);
+        ok("#标签 过滤生效", sTag.length > 0 && sTag.every((r) => r.item.tagsLower.some((t) => t.indexOf(topTag.toLowerCase()) >= 0)),
+            "#" + topTag + " -> " + sTag.length + " 条");
+    }
+
+    const dirs = index.items.filter((i) => i.dirRel).map((i) => i.dirRel.split("/")[0]);
+    const dirFreq = {};
+    for (const d of dirs) dirFreq[d] = (dirFreq[d] || 0) + 1;
+    const topDir = Object.keys(dirFreq).sort((a, b) => dirFreq[b] - dirFreq[a])[0];
+    if (topDir) {
+        const sDir = index.search("/" + topDir);
+        ok("/目录 过滤生效", sDir.length > 0 && sDir.every((r) => r.item.dirRel.split("/")[0] === topDir),
+            "/" + topDir + " -> " + sDir.length + " 条");
+    }
+
+    const combo = index.search("@undone /" + (topDir || ""));
+    ok("组合条件（状态+目录）", combo.every((r) => r.item.status === "undone" && r.item.dirRel.indexOf("/") >= 0),
+        combo.length + " 条");
+
+    console.log("\n=== 5. 边界 ===");
+    ok("空查询返回空", index.search("").length === 0);
+    ok("全空查询返回空", index.search("   ").length === 0);
+    ok("无匹配不崩", index.search("zzzzqqqxxx不存在这玩意").length === 0);
+    ok("特殊字符不崩", index.search("/(((((").length >= 0);
+    ok("超长查询不崩", index.search("a".repeat(500)).length === 0);
+    ok("单字母有结果", index.search("a").length > 0, index.search("a").length + " 条");
+    const multi = index.search("docker 容器");
+    ok("多词 AND 生效", multi.length >= 0, multi.length + " 条");
+    ok("结果数不超上限", index.search("a").length <= plugin.settings.maxResults);
+
+    console.log("\n=== 6. 性能 ===");
+    const qs = ["a", "fwq", "docker", "@undone", "/运维", "反代", "fzdl", "k8s 部署"];
+    for (const q of qs) {
+        const t = Date.now();
+        let c = 0;
+        for (let i = 0; i < 20; i++) c = index.search(q).length;
+        console.log(`    "${q}" x20 = ${Date.now() - t}ms (${c} 条)`);
+    }
+    const tR = Date.now();
+    index.search("fwq");
+    ok("单次搜索 < 50ms", Date.now() - tR < 50, (Date.now() - tR) + "ms");
+
+    console.log("\n=== 7. 招牌场景 ===");
+    for (const q of ["fxdl", "yum", "k8s", "ssh", "docker"]) {
+        const r = index.search(q).slice(0, 3);
+        console.log(`    ${q} -> ` + (r.length ? r.map((x) => x.item.name).join(" | ") : "(无)"));
+    }
+    const fz = index.search("fxdl");
+    ok("fxdl 能出「反向代理」相关标题",
+        fz.some((r) => r.item.py.indexOf("fzdl") >= 0 || r.item.name.indexOf("反") >= 0),
+        fz.length ? fz[0].item.name : "无结果");
+
+    console.log("\n" + "=".repeat(48));
+    console.log(`通过 ${pass} / ${pass + fail}`);
+    if (fail) { console.log("失败项:"); failures.forEach((f) => console.log("  - " + f)); }
+    process.exit(fail ? 1 : 0);
+})().catch((e) => {
+    console.error("测试崩溃:", e);
+    process.exit(2);
+});

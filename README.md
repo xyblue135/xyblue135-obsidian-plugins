@@ -1,6 +1,6 @@
 # xyblue135-obsidian-plugins
 
-xyblue135 的 Obsidian 插件合集（自研 13 个 + 打包的第三方 6 个）。
+xyblue135 的 Obsidian 插件合集（自研 14 个 + 打包的第三方 6 个）。
 
 > **仓库根 = `<vault>/.obsidian/plugins/`**，也就是「要备份的东西本身」。
 > 克隆下来直接放进 vault 的 `.obsidian/plugins/` 即可，插件可以原样加载。
@@ -14,7 +14,7 @@ xyblue135 的 Obsidian 插件合集（自研 13 个 + 打包的第三方 6 个�
 <vault>/
 ├── .obsidian/
 │   ├── plugins/             # ← 本仓库（仓库根）
-│   │   ├── 00_xyblue135-*/  # 自研插件（13 个）
+│   │   ├── 00_xyblue135-*/  # 自研插件（14 个）
 │   │   ├── <第三方插件>/     # 打包进来的社区插件（6 个）
 │   │   ├── .gitignore
 │   │   └── README.md        # 就是本文件
@@ -34,19 +34,20 @@ xyblue135 的 Obsidian 插件合集（自研 13 个 + 打包的第三方 6 个�
 
 | 插件 | 版本 | 说明 |
 |---|---|---|
-| `00_xyblue135-ai-search` | 1.0.1 | 本地召回 + AI 精排两阶段检索白名单文章，支持语义向量召回、标签/深度过滤、流式 AI 问答与引用跳转；**含面试问答模式**（ragfile 桥接 + 第一人称直答） |
-| `00_xyblue135-char-count-updater` | 4.1.3 | 按白名单更新 `token_count` 字段，中英文分倍率粗略估算 |
-| `00_xyblue135-docs-archiver` | 1.0.3 | 为 `my_blog/00_docs` 下笔记推荐归档文件夹：AI 推荐为主，本地打分兜底；一键移动 |
-| `00_xyblue135-docs-logo` | 1.0.3 | 仅对白名单目录显示状态图标，支持文件夹 / Markdown / 自定义 SVG |
-| `00_xyblue135-docs-nav` | 0.3.2 | 五种交互视图浏览知识库：技能树、树状图、旭日图、矩形树图、标签星图（ECharts 内置） |
-| `00_xyblue135-files-hider` | 1.0.1 | 右键视觉隐藏指定文件夹，不影响搜索与其他插件访问 |
-| `00_xyblue135-image-zoom` | 1.4.3 | Shift + 滚轮临时调整正文图片尺寸，并提供可配置相框 |
-| `00_xyblue135-metadata-ai` | 0.10.0 | 用 OpenAI 兼容 API 维护 AI 摘要 / 标签 / 技术深度 / 时效性等 frontmatter 字段；**含模板补全**（新建笔记自动补齐缺失字段） |
-| `00_xyblue135-mirror` | 2.1.2 | 单层共享附件结构，同名笔记共享附件目录，引用计数保护删除 |
-| `00_xyblue135-skill-miner` | 0.11.1 | 把 frontmatter 变成技能资产：技能矩阵、AI 技术画像、模拟面试、简历生成；**含岗位透镜**（目标岗位画像 + 缺口比对） |
-| `00_xyblue135-theme` | 1.1.1 | 无需写 CSS 即可自定义背景 / 文字 / 链接 / 标题 / 代码 / 标签等样式 |
-| `00_xyblue135-undone-workbench` | 0.1.2 | 筛选 `status: undone` 笔记并逐篇引导处理（缺失项分析 / 联动补全） |
-| `00_xyblue135-video-triage` | 0.1.1 | B 站链接 → 字幕 → 要点 → 知识库比对 → 三档判定 → 自动写信箱笔记 |
+| `00_xyblue135-ai-search` | 1.1.1 | 本地召回 + AI 精排两阶段检索白名单文章，支持语义向量召回、标签/深度过滤、流式 AI 问答与引用跳转；**含面试问答模式**（ragfile 桥接 + 第一人称直答） |
+| `00_xyblue135-char-count-updater` | 4.1.4 | 按白名单更新 `token_count` 字段，中英文分倍率粗略估算 |
+| `00_xyblue135-docs-archiver` | 1.0.5 | 为 `my_blog/00_docs` 下笔记推荐归档文件夹：AI 推荐为主，本地打分兜底；一键移动（连同笔记同名目录与 `fu_jian` 整体搬移） |
+| `00_xyblue135-docs-logo` | 1.0.5 | 仅对白名单目录显示状态图标，支持文件夹 / Markdown / 自定义 SVG |
+| `00_xyblue135-docs-nav` | 0.3.3 | 五种交互视图浏览知识库：技能树、树状图、旭日图、矩形树图、标签星图（ECharts 内置） |
+| `00_xyblue135-files-hider` | 1.0.2 | 右键视觉隐藏指定文件夹，不影响搜索与其他插件访问 |
+| `00_xyblue135-image-zoom` | 1.4.4 | Shift + 滚轮临时调整正文图片尺寸，并提供可配置相框 |
+| `00_xyblue135-metadata-ai` | 0.10.1 | 用 OpenAI 兼容 API 维护 AI 摘要 / 标签 / 技术深度 / 时效性等 frontmatter 字段；**含模板补全**（新建笔记自动补齐缺失字段） |
+| `00_xyblue135-mirror` | 2.2.0 | 附件落在笔记同名目录下的 `fu_jian/`，同名笔记共享同一附件目录，引用计数保护删除 |
+| `00_xyblue135-quick-find` | 1.0.0 | **入口级快速定位**：标题拼音首字母（`fxdl` → 反向代理…）、子序列模糊、`/分类` `#标签` `@状态` 过滤，键盘流打开 |
+| `00_xyblue135-skill-miner` | 0.11.2 | 把 frontmatter 变成技能资产：技能矩阵、AI 技术画像、模拟面试、简历生成；**含岗位透镜**（目标岗位画像 + 缺口比对） |
+| `00_xyblue135-theme` | 1.1.2 | 无需写 CSS 即可自定义背景 / 文字 / 链接 / 标题 / 代码 / 标签等样式 |
+| `00_xyblue135-undone-workbench` | 0.1.3 | 筛选 `status: undone` 笔记并逐篇引导处理（缺失项分析 / 联动补全） |
+| `00_xyblue135-video-triage` | 0.1.2 | B 站链接 → 字幕 → 要点 → 知识库比对 → 三档判定 → 自动写信箱笔记 |
 
 ### 侧边栏图标显示规则
 
