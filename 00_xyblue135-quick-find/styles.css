@@ -2,6 +2,8 @@
  * 全部走 Obsidian 主题变量，浅色/深色自动适配，不写死颜色。 */
 
 .qf-modal {
+    /* Obsidian 的 .modal 宽度读 --modal-width 变量，只写 width 会被它的默认值卡在 520px */
+    --modal-width: min(760px, 94vw);
     width: min(760px, 94vw);
     max-width: 94vw;
 }
@@ -34,12 +36,16 @@
     background: transparent;
     box-shadow: none;
     color: var(--text-normal);
+    /* 部分主题会给 input 压 text-fill-color，不覆盖的话深色下输入内容会发灰 */
+    -webkit-text-fill-color: var(--text-normal);
+    caret-color: var(--interactive-accent);
 }
 
 .qf-modal .qf-input:focus {
     border: none;
     box-shadow: none;
     outline: none;
+    background: transparent;
 }
 
 .qf-modal .qf-input::placeholder {
@@ -142,7 +148,7 @@
 }
 
 .qf-meta .qf-tag {
-    color: var(--text-faint);
+    color: var(--text-muted);
     font-size: 11px;
 }
 
@@ -172,7 +178,8 @@
     border-top: 1px solid var(--background-modifier-border);
     background: var(--background-secondary);
     font-size: 11px;
-    color: var(--text-faint);
+    /* 用 muted 不用 faint：faint 在深色主题下几乎读不出来 */
+    color: var(--text-muted);
 }
 
 .qf-foot span {
@@ -185,8 +192,9 @@
 .qf-modal .qf-foot kbd {
     padding: 1px 4px;
     border-radius: 3px;
-    border: 1px solid var(--background-modifier-border-hover);
+    border: 1px solid var(--background-modifier-border);
     background: var(--background-primary);
+    color: var(--text-normal);
     font-family: var(--font-monospace);
     font-size: 10px;
     box-shadow: none;
