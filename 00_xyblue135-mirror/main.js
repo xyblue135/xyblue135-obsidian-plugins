@@ -19,6 +19,9 @@ const DEFAULT_SETTINGS = {
   notesRoot: "my_blog/00_docs",
   attachmentsRoot: "my_blog/00_assets",
   structureMode: "note",
+  // v2.2：附件放「笔记所在目录/fu_jian」，跟着笔记走，不再汇总到扁平的 00_assets/笔记名。
+  // 关闭后退回旧行为（attachmentsRoot/笔记名），旧库未迁移时可临时用。
+  siblingAttachments: true,
   fileNameMode: "smart",
   handlePaste: true,
   handleDrop: true,
@@ -744,7 +747,7 @@ module.exports = class MirrorAttachmentsPlugin extends Plugin {
           notePaths: notes
             .map((file) => file.path)
             .sort((a, b) => a.localeCompare(b, "zh-CN")),
-          folderPath: this.getAttachmentFolderForBasename(notes[0].basename)
+          folderPath: this.getAttachmentFolderForBasename(notes[0].basename, notes[0].path)
         };
       })
       .sort((a, b) => b.count - a.count || a.basename.localeCompare(b.basename, "zh-CN"));
@@ -812,7 +815,19 @@ module.exports = class MirrorAttachmentsPlugin extends Plugin {
     }
   }
 
-  getAttachmentFolderForBasename(basename) {
+  // v2.2：sibling 模式——附件放「笔记所在目录/fu_jian」，目录和笔记同生共死：
+  // 改名、移动、归档都不会留孤儿目录。notePath 缺失时退回旧的扁平结构。
+  getAttachmentFolderForBasename(basename, notePath = "") {
+    if (this.settings.siblingAttachments !== false && notePath) {
+      const parent = this.parentPath(normalizePath(notePath));
+      if (parent) {
+        const parentName = parent.slice(parent.lastIndexOf("/") + 1);
+        // 笔记已在「同名目录」里（本库迁移后的标准形态）：附件就放同级 fu_jian。
+        if (parentName === basename) return normalizePath(`${parent}/fu_jian`);
+        // 笔记还没归位（新建的散落笔记）：落到「同名目录/fu_jian」，等它归位后路径不变。
+        return normalizePath(`${parent}/${basename}/fu_jian`);
+      }
+    }
     const attachmentRoot = this.cleanRoot(this.settings.attachmentsRoot) || "my_blog/00_assets";
     return normalizePath(`${attachmentRoot}/${basename}`);
   }
@@ -911,7 +926,7 @@ module.exports = class MirrorAttachmentsPlugin extends Plugin {
     const expected = new Map();
     for (const notePaths of groups.values()) {
       const basename = this.getNoteBasenameFromPath(notePaths[0]);
-      const folderPath = this.getAttachmentFolderForBasename(basename);
+      const folderPath = this.getAttachmentFolderForBasename(basename, notePaths[0]);
       expected.set(this.normalizeKey(folderPath), { basename, notePaths, folderPath });
     }
 
@@ -1107,7 +1122,7 @@ module.exports = class MirrorAttachmentsPlugin extends Plugin {
 
   getAttachmentFolderForNotePath(notePath) {
     const basename = this.getNoteBasenameFromPath(notePath);
-    return this.getAttachmentFolderForBasename(basename);
+    return this.getAttachmentFolderForBasename(basename, notePath);
   }
 
   async ensureFolder(path) {
@@ -1780,7 +1795,7 @@ module.exports = class MirrorAttachmentsPlugin extends Plugin {
   async trashAttachmentFolderAfterNoteDelete(notePath) {
     const basename = this.getNoteBasenameFromPath(notePath);
     const remainingNotes = this.getNotesByBasename(basename, notePath);
-    const folderPath = this.getAttachmentFolderForBasename(basename);
+    const folderPath = this.getAttachmentFolderForBasename(basename, notePath);
     const attachmentRoot = this.cleanRoot(this.settings.attachmentsRoot) || "my_blog/00_assets";
 
     // 共享引用仍存在：只更新“引用关系”，绝不碰附件目录。
@@ -1914,7 +1929,7 @@ module.exports = class MirrorAttachmentsPlugin extends Plugin {
     if (!(file instanceof TFile) || file.extension !== "md") return;
 
     const basename = this.getNoteBasenameFromPath(file.path);
-    const folderPath = this.getAttachmentFolderForBasename(basename);
+    const folderPath = this.getAttachmentFolderForBasename(basename, file.path);
     // 修复 8.11：按不区分大小写解析真实目录。
     const folder = this.getAbstractFileByPathCI(folderPath);
     const sharedNotes = this.getNotesByBasename(basename, file.path);
@@ -1941,7 +1956,7 @@ module.exports = class MirrorAttachmentsPlugin extends Plugin {
   async executeManualDelete(file, options) {
     const { deleteAttachments, deleteDocument } = options || {};
     const basename = this.getNoteBasenameFromPath(file.path);
-    const folderPath = this.getAttachmentFolderForBasename(basename);
+    const folderPath = this.getAttachmentFolderForBasename(basename, file.path);
     const attachmentRoot =
       this.cleanRoot(this.settings.attachmentsRoot) || "my_blog/00_assets";
     // 修复 8.11：按不区分大小写解析真实目录。
@@ -2057,8 +2072,9 @@ module.exports = class MirrorAttachmentsPlugin extends Plugin {
 
     const oldBasename = this.getNoteBasenameFromPath(oldPath);
     const newBasename = this.getNoteBasenameFromPath(newNotePath);
-    const oldFolder = this.getAttachmentFolderForBasename(oldBasename);
-    const newFolder = this.getAttachmentFolderForBasename(newBasename);
+    // v2.2：sibling 模式下附件目录由笔记路径决定，改名时路径会跟着变。
+    const oldFolder = this.getAttachmentFolderForBasename(oldBasename, oldPath);
+    const newFolder = this.getAttachmentFolderForBasename(newBasename, newNotePath);
 
     // 从管理范围外移入：加入当前文件名对应的共享附件组。
     if (!oldManaged && newManaged) {

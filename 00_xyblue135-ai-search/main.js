@@ -1448,6 +1448,7 @@ class AISearchModal extends Modal {
     const vfile = this.plugin.app.vault.getAbstractFileByPath(r.doc.path);
     const vfm = vfile ? (this.plugin.app.metadataCache.getFileCache(vfile)?.frontmatter || null) : null;
     if (vfm) {
+      // 库内约定 status 存纯值（done/undone），灯由界面渲染；此处剥灯仅作旧数据兼容兜底。
       const stripLight = (s) => String(s ?? '').trim().replace(/^[🟢🔴🟡⚪]\s*/u, '').toLowerCase();
       const status = stripLight(vfm.status);
       if (status) {

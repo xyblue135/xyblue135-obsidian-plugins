@@ -75,7 +75,7 @@ answer.json = {"id": <同 id>, "answer": "...", "sources": [{"path", "title"}]}
 
 - 命令面板：`打开 AI 检索`、`重建检索索引` + 上表 4/5 条面试命令
 - 结果行显示：标题、路径、标签、命中摘要（关键词 `<mark>` 高亮）、AI 精排理由、评分
-- 结果行还会读 `metadataCache` 显示状态灯（🟢 done / 🔴 undone）和时效灯（`AI_freshness`）
+- 结果行还会读 `metadataCache` 显示状态灯（`status` 的 done/undone）和时效灯（`AI_freshness`）；灯是插件画的，值里不带
 - 点击结果直接用 Obsidian 的 `[[链接]]` 打开对应位置
 - 状态栏一格显示两件事：`AI 检索：765 篇 · 监听中 · 直答`
 

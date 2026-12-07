@@ -63,8 +63,8 @@
 
 ```yaml
 ---
-status: 🟢 undone
-visibility: 🟢 unopen
+status: undone
+visibility: unopen
 updated: {{timestamp}}
 token_count: 0
 AI_tags: []

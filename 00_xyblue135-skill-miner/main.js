@@ -1155,8 +1155,8 @@ function buildProfileNote(matrix, refined, synth, pulse, plan, gh, localProjects
   const dateStr = formatDate(matrix.generatedAt);
   const out = [];
   out.push('---');
-  out.push('status: 🟢 done');
-  out.push('visibility: 🟢 open');
+  out.push('status: done');
+  out.push('visibility: open');
   out.push(`updated: ${timestamp14()}`);
   out.push('tags:');
   out.push('  - 个人画像');
@@ -3251,7 +3251,7 @@ class SkillMinerPlugin extends Plugin {
       // 只统计 status: done 的笔记（2026-10-26 用户确定）。
       // 技能矩阵 → 简历素材 / 行业雷达 / 学习计划 全部走这条采集，
       // 因此 undone（草稿、未整理、AI 未处理）不会再混进统计与画像。
-      // 0.9.0：status 值内嵌状态灯（🟢 done / 🔴 undone）——比较前剥掉灯再判断。
+      // 0.9.0：值里曾内嵌状态灯（🟢 done / 🔴 undone）；1.x 起统一存纯值，比较前仍剥灯作为兼容兜底。
       const status = String(fm.status == null ? '' : fm.status).trim().replace(/^[🟢🔴🟡]\s*/u, '').toLowerCase();
       if (status !== 'done') continue;
       const tagList = [].concat(
@@ -3394,7 +3394,7 @@ class SkillMinerPlugin extends Plugin {
         priority: g.v.bucket === 'no' ? 'P1' : 'P2',
         item,
         why: `技能树覆盖判定「${g.v.label}」（方向：${g.c.track || '未归类'}）`,
-        target: '补 3 篇该主题的 status: 🟢 done 笔记并重建矩阵',
+        target: '补 3 篇该主题的 status: done 笔记并重建矩阵',
         related: (g.c.docs && g.c.docs[0] && g.c.docs[0].title) || '',
       });
     }
@@ -3817,7 +3817,7 @@ class SkillMinerPlugin extends Plugin {
     let n = 0;
     for (const t of tasks) {
       const safe = String(t.title).replace(/[\\/:*?"<>|]/g, '_').slice(0, 50);
-      const fm = '---\nstatus: 🔴 undone\nvisibility: 🟢 open\nupdated: ' + stamp + '\nsource: 岗位透镜\nAI_tags: [学习计划]\nAI_summary_short: ' + String(t.why || '').slice(0, 80) + '\n---\n';
+      const fm = '---\nstatus: undone\nvisibility: open\nupdated: ' + stamp + '\nsource: 岗位透镜\nAI_tags: [学习计划]\nAI_summary_short: ' + String(t.why || '').slice(0, 80) + '\n---\n';
       const body = '# ' + t.title + '\n\n> 市场依据: ' + (t.why || '') + '\n> 达标标准: ' + (t.target || '—') + (t.extra ? '\n> ' + t.extra : '') + '\n';
       try {
         await this.app.vault.create(normalizePath(inbox + '/' + safe + '.md'), fm + body);

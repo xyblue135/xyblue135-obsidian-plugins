@@ -91,11 +91,11 @@
       },
       "status": {
         "enabled": true,
-        "rules": "# 校验目标：status 的原始字符串\n# 库内约定取值：🟢 done（完成）/ 🔴 undone（未完成）——灯内嵌在值里，与 AI_freshness 同风格；空值按 empty 类计入\n/^🟢 done$|^🔴 undone$/"
+        "rules": "# 校验目标：status 的原始字符串\n# 库内约定取值：done（完成）/ undone（未完成）——纯值不带灯，状态色由 docs-logo 渲染；空值按 empty 类计入\n/^done$|^undone$/"
       },
       "visibility": {
         "enabled": true,
-        "rules": "# 校验目标：visibility 的原始字符串\n# 库内约定取值：🟢 open（公开）/ 🔴 unopen（未公开）——灯内嵌在值里\n/^🟢 open$|^🔴 unopen$/"
+        "rules": "# 校验目标：visibility 的原始字符串\n# 库内约定取值：open（公开）/ unopen（未公开）——纯值不带灯，状态色由 docs-logo 渲染\n/^open$|^unopen$/"
       },
       "updated": {
         "enabled": true,
@@ -111,7 +111,7 @@
     "metadataKeyOrder": "AI_last_verified\nAI_title\nAI_tags\nAI_freshness\nAI_technical_depth\nAI_freshness_note\nAI_summary_short\nAI_summary_long\nAI_take\nAI_qa",
     "sidecarModeEnabled": false,
     "metadataStoreFolder": "my_blog/00_metadata",
-    "templateNote": "---\nstatus: 🟢 done\nvisibility: 🟢 open\nupdated: {{timestamp}}\ntoken_count: 0\nAI_last_verified: \nAI_title: []\nAI_tags: []\nAI_freshness: \nAI_technical_depth: \nAI_freshness_note: \nAI_summary_short: \nAI_summary_long: \nAI_take: \nAI_qa: \n---\n\n",
+    "templateNote": "---\nstatus: done\nvisibility: open\nupdated: {{timestamp}}\ntoken_count: 0\nAI_last_verified: \nAI_title: []\nAI_tags: []\nAI_freshness: \nAI_technical_depth: \nAI_freshness_note: \nAI_summary_short: \nAI_summary_long: \nAI_take: \nAI_qa: \n---\n\n",
     "templateAuditFolders": "my_blog/00_docs",
     "templateAuditOnCreate": true,
     "templateAuditDelayMs": 1500

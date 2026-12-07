@@ -149,7 +149,7 @@ function buildSkillMatrix(tree, settings, linkage) {
     const done = [];
     const eachNote = (node, cb) => { node.notes.forEach(cb); node.folders.forEach((s) => eachNote(s, cb)); };
     eachNote(tree, (m) => {
-        /* 与技能提炼同口径：仅统计 status: 🟢 done；注意 "undone" 也包含 "done"，需显式排除 */
+        /* 与技能提炼同口径：仅统计 status: done（纯值不带灯）；注意 "undone" 也包含 "done"，需显式排除 */
         const s = String(m.s);
         if (s.indexOf("done") >= 0 && s.indexOf("undone") < 0) done.push(m);
     });

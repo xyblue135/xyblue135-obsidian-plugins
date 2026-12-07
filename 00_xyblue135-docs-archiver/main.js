@@ -4,8 +4,8 @@
  * 说明：
  *   为 00_docs 下的笔记推荐归档目标文件夹。AI 推荐为主（本地网关 /chat/completions），
  *   本地打分兜底（frontmatter 的 AI_tags / AI_summary + 字符 bigram 相似度，只读 metadataCache，不读全文）。
- *   附件由「00_xyblue135-mirror」按文件名单层索引在 00_assets/<笔记文件名>/，且笔记内的
- *   引用是仓库根路径（![](00_assets/<笔记名>/xx.png)），因此跨文件夹移动笔记不需要迁移附件。
+ *   附件由「00_xyblue135-mirror」存在「笔记同名目录/fu_jian」里，正文引用是相对路径
+ *   （![](fu_jian/xx.png)）。因此归档时**连同同名目录整体搬移**，附件和链接都跟着走。
  *   移动只调用 fileManager.renameFile，不改文件名，全库链接由 Obsidian 自动更新。
  * v1.0.0：初版。命令 + 右键菜单 + 丝带入口；Modal 内支持模糊搜索手动兜底。
  * v1.0.3：AI 接口字段改名 aiBaseUrl/aiApiKey/aiModel → baseUrl/apiKey/model，
@@ -167,7 +167,12 @@ class DocsArchiverPlugin extends obsidian.Plugin {
 
 		for (const file of this.app.vault.getMarkdownFiles()) {
 			if (!file.path.startsWith(rootPath + '/')) continue;
-			const dirPath = file.parent ? file.parent.path : '';
+			let dirPath = file.parent ? file.parent.path : '';
+			// 2.1：新结构是「分类/…/笔记名/笔记名.md」，笔记自身那层同名目录不算归档目标，
+			// 归到它上一级分类目录统计，否则候选里会冒出 700 多个“只有 1 篇笔记的目录”。
+			if (file.parent && file.parent.name === file.basename && file.parent.parent) {
+				dirPath = file.parent.parent.path;
+			}
 			const entry = byPath.get(dirPath);
 			if (!entry) continue; // 直接位于 00_docs 根的暂存笔记不计入画像
 			entry.noteCount++;
@@ -189,7 +194,26 @@ class DocsArchiverPlugin extends obsidian.Plugin {
 				.slice(0, 10)
 				.map((e) => e[0]);
 		}
-		return { folders, byPath };
+
+		// 2.1：剔除「笔记同名目录」和它下面的 fu_jian，避免被当成归档目标。
+		const noteFolders = new Set();
+		for (const file of this.app.vault.getMarkdownFiles()) {
+			if (!file.parent || !file.path.startsWith(rootPath + '/')) continue;
+			if (file.parent.name === file.basename) {
+				noteFolders.add(file.parent.path);
+				noteFolders.add(file.parent.path + '/fu_jian');
+			}
+		}
+		const candidates = folders.filter((e) => !noteFolders.has(e.path));
+		for (const p of noteFolders) byPath.delete(p);
+		return { folders: candidates, byPath };
+	}
+
+	// 2.1：笔记所在的「分类目录」——笔记在自己的同名目录里时取上一级。
+	categoryDirOf(file) {
+		const p = file && file.parent;
+		if (!p) return '';
+		return p.name === file.basename && p.parent ? p.parent.path : p.path;
 	}
 
 	/* 本地打分：标签命中 + 路径命中 + bigram 相似度，满分约 100 */
@@ -200,7 +224,7 @@ class DocsArchiverPlugin extends obsidian.Plugin {
 		const queryText = file.basename + ' ' + noteTags.join(' ') + ' ' + String(fm.AI_summary_short || '').slice(0, 120);
 		const queryGrams = charBigrams(queryText);
 		const queryTagSet = new Set(noteTags);
-		const currentDir = file.parent ? file.parent.path : '';
+		const currentDir = this.categoryDirOf(file);
 
 		const scored = [];
 		for (const entry of index.folders) {
@@ -236,7 +260,7 @@ class DocsArchiverPlugin extends obsidian.Plugin {
 		const cache = this.app.metadataCache.getFileCache(file);
 		const fm = (cache && cache.frontmatter) || {};
 		const tags = (Array.isArray(fm.AI_tags) ? fm.AI_tags : []).join('、');
-		const currentDir = file.parent ? file.parent.path : '';
+		const currentDir = this.categoryDirOf(file);
 
 		const lines = index.folders
 			.filter((e) => e.path !== currentDir)
@@ -323,16 +347,23 @@ class DocsArchiverPlugin extends obsidian.Plugin {
 	}
 
 	moveNote(file, folderPath) {
-		const target = folderPath + '/' + file.name;
+		// 2.1：附件改为「笔记同名目录/fu_jian」后，归档必须连同同名目录一起搬，
+		// 否则 fu_jian 会留在原处、正文里的 fu_jian/xxx.png 全部断链。
+		const parent = file.parent;
+		const inOwnFolder =
+			parent && parent.name === file.basename && parent.path !== file.basename;
+		const srcFolders = inOwnFolder ? parent : file;
+		const targetName = inOwnFolder ? file.basename : file.name;
+		const target = folderPath + '/' + targetName;
 		if (this.app.vault.getAbstractFileByPath(target)) {
-			new obsidian.Notice('目标已存在同名文件：' + target);
+			new obsidian.Notice('目标已存在同名文件夹或文件：' + target);
 			return;
 		}
 		this.app.fileManager
-			.renameFile(file, target)
+			.renameFile(srcFolders, target)
 			.then(() => {
 				new obsidian.Notice(
-					'已归档至 ' + folderPath + '（附件保留在 ' + this.settings.assetsRoot + '，无需迁移）',
+					'已归档至 ' + folderPath + (inOwnFolder ? '（连同 fu_jian 附件目录）' : ''),
 					6000
 				);
 			})
@@ -434,7 +465,8 @@ class ArchiverModal extends obsidian.Modal {
 			this.displayed = this.defaultItems;
 			this.displayLabel = this.defaultLabel;
 		} else {
-			const currentDir = this.file.parent ? this.file.parent.path : '';
+			const p = this.file.parent;
+			const currentDir = p && p.name === this.file.basename && p.parent ? p.parent.path : (p ? p.path : '');
 			const matches = this.index.folders
 				.filter((f) => f.path.toLowerCase().includes(q) && f.path !== currentDir)
 				.slice(0, 20)
@@ -530,7 +562,7 @@ class DocsArchiverSettingTab extends obsidian.PluginSettingTab {
 
 		new obsidian.Setting(containerEl)
 			.setName('附件根目录')
-			.setDesc('仅用于提示文案展示（默认 my_blog/00_assets，移动笔记时不会改动它）')
+			.setDesc('已废弃：附件改为笔记同级的 fu_jian/，归档时随同名目录一起搬移，此项不再影响任何行为')
 			.addText((t) =>
 				t.setValue(this.plugin.settings.assetsRoot).onChange(async (v) => {
 					this.plugin.settings.assetsRoot = v.trim() || 'my_blog/00_assets';

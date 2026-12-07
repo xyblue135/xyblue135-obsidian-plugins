@@ -157,7 +157,8 @@ module.exports = class xyblue135NotesStatusPlugin extends Plugin {
   }
 
   normalizeValue(value) {
-    // 1.0.2：值内嵌状态灯（🟢 done / 🔴 undone，与 AI_freshness 同风格）——判定前剥掉灯。
+    // 库内约定：status / visibility 只存纯值（done / undone / open / unopen），状态色由本插件渲染。
+    // 这里仍然剥掉可能存在的灯 emoji，只作为兼容旧数据 / 外部导入的兜底，不再是主路径。
     // /u 标志必须有：emoji 是代理对，无 /u 时字符类会拆成孤立码元导致剥不干净。
     return String(value ?? "").trim().replace(/^[🟢🔴🟡⚪]\s*/u, "").toLowerCase();
   }
@@ -400,6 +401,9 @@ module.exports = class xyblue135NotesStatusPlugin extends Plugin {
 
       for (const child of folder.children) {
         if (child instanceof TFolder) {
+          // v1.0.6：附件目录 fu_jian 不参与状态聚合，也不进图标队列——
+          // 它只装图片/附件，没有 status 可言，画上去就是满树灰点。
+          if (child.name === "fu_jian") continue;
           const childRow = walkFolder(child);
           if (childRow.hasMd) folderRow.hasMd = true;
           if (childRow.hasUndone) folderRow.hasUndone = true;

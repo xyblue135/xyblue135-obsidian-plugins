@@ -572,8 +572,8 @@ const FORMAT_CHECK_TARGETS = {
   freshness: "AI_freshness 的原始字符串（三选一：🟢 仍可用 / 🟡 部分过时 / 🔴 主体过时）",
   freshness_note: "AI_freshness_note 的原始字符串（多行块标量按原样，含换行）",
   last_verified: "AI_last_verified 的原始字符串（17 位时间戳 YYYYMMDDhhmmssSSS）",
-  status: "status 的原始字符串（🟢 done / 🔴 undone，灯内嵌）",
-  visibility: "visibility 的原始字符串（🟢 open / 🔴 unopen，灯内嵌）",
+  status: "status 的原始字符串（done / undone，灯由 docs-logo 渲染，值里不带灯）",
+  visibility: "visibility 的原始字符串（open / unopen，灯由 docs-logo 渲染，值里不带灯）",
   updated: "updated 的原始字符串（17 位时间戳 YYYYMMDDhhmmssSSS）",
   token_count: "token_count 的字符串形式（非负整数）",
 };
@@ -687,16 +687,16 @@ const DEFAULT_FORMAT_CHECKS = {
     enabled: true,
     rules: [
       "# 校验目标：status 的原始字符串",
-      "# 库内约定取值：🟢 done（完成）/ 🔴 undone（未完成）——灯内嵌在值里，与 AI_freshness 同风格；空值按 empty 类计入",
-      "/^🟢 done$|^🔴 undone$/",
+      "# 库内约定取值：done（完成）/ undone（未完成）——纯值不带灯，状态色由 docs-logo 渲染；空值按 empty 类计入",
+      "/^done$|^undone$/",
     ].join("\n"),
   },
   visibility: {
     enabled: true,
     rules: [
       "# 校验目标：visibility 的原始字符串",
-      "# 库内约定取值：🟢 open（公开）/ 🔴 unopen（未公开）——灯内嵌在值里",
-      "/^🟢 open$|^🔴 unopen$/",
+      "# 库内约定取值：open（公开）/ unopen（未公开）——纯值不带灯，状态色由 docs-logo 渲染",
+      "/^open$|^unopen$/",
     ].join("\n"),
   },
   updated: {
@@ -766,8 +766,8 @@ const FORMAT_CHECK_MIGRATION_REQUIRES_DEFAULT_HARNESS = {
    等 docs-template 先跑完，是一处隐式跨插件依赖，合并后变成内部调用。 */
 const DEFAULT_TEMPLATE_TEXT = [
   "---",
-  "status: 🟢 done",
-  "visibility: 🟢 open",
+  "status: done",
+  "visibility: open",
   "updated: {{timestamp}}",
   "token_count: 0",
   "AI_last_verified: ",
@@ -1902,7 +1902,7 @@ module.exports = class AiMetadataPlugin extends Plugin {
     // 否则开启「仅 status: done」后所有笔记都会被判为未完成。
     if (!cache) return null;
     const value = cache.frontmatter?.status;
-    // 0.8.0：值内嵌状态灯（🟢 done / 🔴 undone，与 AI_freshness 同风格）——比较前剥掉灯。
+    // 库内约定 status 存纯值（done / undone），灯由界面渲染；剥灯仅作旧数据兼容兜底。
     const stripLight = (s) => String(s ?? "").trim().replace(/^[🟢🔴🟡⚪]\s*/u, "").toLocaleLowerCase("en-US");
     if (Array.isArray(value)) {
       return value.length ? stripLight(value[0]) : "";

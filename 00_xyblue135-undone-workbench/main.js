@@ -1,7 +1,7 @@
 /*
  * xyblue135 · 待完成工作台
  * 类型：xyblue135 开源插件
- * 说明：筛选白名单目录里 status: 🔴 undone 的笔记，逐篇分析缺失项（AI 元数据 /
+ * 说明：筛选白名单目录里 status: undone 的笔记（纯值不带灯，状态色由 docs-logo 渲染），逐篇分析缺失项（AI 元数据 /
  *       内容体量 / 搁置时长），引导你一篇一篇处理：打开继续写、联动「AI 元数据」
  *       插件补全、跳转「知识库导航」。刻意不做一键批量完成——status 始终由你
  *       手动改动，本插件只读不写 status，列表通过 metadataCache 实时跟随。
@@ -235,7 +235,7 @@ class WorkbenchView extends obsidian_1.ItemView {
             g.createSpan({ text: "已搁置 " + r.days + " 天，先确认内容是否还有效" });
         }
         this.detailEl.createDiv({ cls: "xyu-hint" }).setText(
-            "处理完一篇后，把笔记里的 status 改成 🟢 done，它就会自动从这份清单里消失。");
+            "处理完一篇后，把笔记里的 status 改成 done，它就会自动从这份清单里消失。");
 
         /* 动作区 */
         const acts = this.detailEl.createDiv({ cls: "xyu-actions" });
