@@ -1,201 +1,323 @@
-/* xyblue135 · 快速查找 —— 面板样式
- * 全部走 Obsidian 主题变量，浅色/深色自动适配，不写死颜色。 */
+/* ==========================================================================
+   xyblue135 · 快速查找
+   两处宿主共用一套样式：左侧栏视图（窄，~300px）与弹窗（宽 760px）。
+   根类都是 .qf-panel，.is-compact 表示左侧栏那种窄面板。
+   ========================================================================== */
 
-.qf-modal {
-    /* Obsidian 的 .modal 宽度读 --modal-width 变量，只写 width 会被它的默认值卡在 520px */
-    --modal-width: min(760px, 94vw);
-    width: min(760px, 94vw);
-    max-width: 94vw;
+/* 左侧栏视图容器：去掉 Obsidian 默认的 .view-content padding，否则内容被挤窄 */
+.qf-view-content {
+    padding: 0 !important;
+    height: 100%;
+    overflow: hidden;
 }
 
-.qf-modal .modal-content.qf-container {
-    padding: 0;
-    overflow: hidden;
+.qf-panel {
     display: flex;
     flex-direction: column;
-    max-height: min(78vh, 720px);
+    height: 100%;
+    min-height: 0;
+    background: var(--background-primary);
+    font-size: 13px;
+    color: var(--text-normal);
 }
 
-/* ---------------- 顶部输入 ---------------- */
+/* ---------- 头部：搜索框 + 工具按钮 ---------- */
 
-.qf-head {
+.qf-panel .qf-head {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 14px 16px 10px;
+    gap: 4px;
+    padding: 8px 10px 7px;
+    flex: 0 0 auto;
     border-bottom: 1px solid var(--background-modifier-border);
 }
 
-.qf-modal .qf-input {
-    flex: 1;
-    font-size: 16px;
-    line-height: 1.6;
-    padding: 6px 2px;
-    border: none;
-    border-radius: 0;
-    background: transparent;
-    box-shadow: none;
-    color: var(--text-normal);
-    /* 部分主题会给 input 压 text-fill-color，不覆盖的话深色下输入内容会发灰 */
-    -webkit-text-fill-color: var(--text-normal);
-    caret-color: var(--interactive-accent);
-}
-
-.qf-modal .qf-input:focus {
-    border: none;
-    box-shadow: none;
-    outline: none;
-    background: transparent;
-}
-
-.qf-modal .qf-input::placeholder {
-    color: var(--text-faint);
-    font-size: 14px;
-}
-
-.qf-count {
-    flex: 0 0 auto;
-    font-size: 12px;
-    color: var(--text-muted);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-}
-
-/* ---------------- 结果列表 ---------------- */
-
-.qf-list {
-    flex: 1 1 auto;
-    overflow-y: auto;
-    padding: 6px 8px 8px;
-}
-
-.qf-row {
-    display: flex;
-    align-items: flex-start;
-    gap: 10px;
-    padding: 7px 10px;
-    border-radius: var(--radius-s, 6px);
-    cursor: pointer;
-    border-left: 2px solid transparent;
-}
-
-.qf-row:hover {
-    background: var(--background-modifier-hover);
-}
-
-.qf-row.is-active {
-    background: var(--background-modifier-hover);
-    border-left-color: var(--interactive-accent);
-}
-
-/* 状态点：done 绿 / undone 红 / open 黄 / unopen 灰白 */
-.qf-dot {
-    flex: 0 0 auto;
-    width: 8px;
-    height: 8px;
-    margin-top: 7px;
-    border-radius: 50%;
-    background: var(--text-faint);
-}
-
-.qf-dot.is-none {
-    background: transparent;
-    box-shadow: inset 0 0 0 1px var(--background-modifier-border-hover);
-}
-
-.qf-dot[data-status="done"] { background: #2ea44f; }
-.qf-dot[data-status="undone"] { background: #e5484d; }
-.qf-dot[data-status="open"] { background: #d9a400; }
-.qf-dot[data-status="unopen"] { background: #9aa4b2; }
-
-.qf-main {
+.qf-panel .qf-input {
     flex: 1 1 auto;
     min-width: 0;
+    height: 28px;
+    padding: 0 8px;
+    font-size: 13px;
+    line-height: 28px;
+    border-radius: 6px;
+    border: 1px solid var(--background-modifier-border);
+    background: var(--background-secondary);
+    color: var(--text-normal);
+    -webkit-text-fill-color: var(--text-normal);
+    caret-color: var(--text-normal);
+    box-shadow: none;
 }
 
-.qf-name {
-    font-size: 14px;
+.qf-panel .qf-input::placeholder {
+    color: var(--text-faint);
+}
+
+.qf-panel .qf-input:focus {
+    border-color: var(--interactive-accent);
+    box-shadow: 0 0 0 1px var(--interactive-accent);
+    outline: none;
+}
+
+.qf-panel .qf-tools {
+    display: flex;
+    align-items: center;
+    gap: 1px;
+    flex: 0 0 auto;
+}
+
+.qf-panel .qf-icon-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 26px;
+    padding: 0;
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    box-shadow: none;
+}
+
+.qf-panel .qf-icon-btn:hover {
+    background: var(--background-modifier-hover);
     color: var(--text-normal);
-    line-height: 1.5;
+}
+
+.qf-panel .qf-icon-btn .svg-icon {
+    width: 15px;
+    height: 15px;
+}
+
+/* ---------- 主体滚动区 ---------- */
+
+.qf-panel .qf-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 4px 0 10px;
+}
+
+/* ---------- 通用行 ---------- */
+
+.qf-panel .qf-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 26px;
+    padding-top: 2px;
+    padding-bottom: 2px;
+    padding-right: 8px;
+    border-radius: 0;
+    cursor: pointer;
+    color: var(--text-normal);
+    line-height: 1.35;
+    user-select: none;
+}
+
+.qf-panel .qf-row:hover {
+    background: var(--background-modifier-hover);
+}
+
+.qf-panel .qf-row.is-active {
+    background: var(--background-modifier-hover);
+    box-shadow: inset 2px 0 0 var(--interactive-accent);
+}
+
+.qf-panel .qf-wname,
+.qf-panel .qf-name {
+    flex: 1 1 auto;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
-.qf-name mark.qf-hit {
-    background: transparent;
-    color: var(--text-accent);
-    font-weight: var(--font-bold, 600);
+/* 目录行 */
+.qf-panel .qf-folder {
+    font-weight: 600;
+    color: var(--text-normal);
 }
 
-.qf-meta {
+.qf-panel .qf-twist {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    width: 14px;
+    height: 14px;
+    color: var(--text-faint);
+}
+
+.qf-panel .qf-twist .svg-icon {
+    width: 13px;
+    height: 13px;
+}
+
+.qf-panel .qf-wcount {
+    flex: 0 0 auto;
+    font-size: 10px;
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-faint);
+    padding-left: 4px;
+}
+
+/* 笔记行 */
+.qf-panel .qf-note {
+    font-weight: 400;
+}
+
+.qf-panel .qf-note.is-undone .qf-wname {
+    color: var(--text-muted);
+}
+
+/* ---------- 状态灯 ---------- */
+
+.qf-panel .qf-dot {
+    flex: 0 0 auto;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--background-modifier-border-hover);
+}
+
+.qf-panel .qf-dot.is-none {
+    background: transparent;
+    box-shadow: inset 0 0 0 1px var(--background-modifier-border-hover);
+}
+
+.qf-panel .qf-dot[data-status="done"] { background: #2ea44f; }
+.qf-panel .qf-dot[data-status="undone"] { background: #e5484d; }
+.qf-panel .qf-dot[data-status="open"] { background: #d9a400; }
+.qf-panel .qf-dot[data-status="unopen"] { background: #9aa4b2; }
+
+/* ---------- 搜索结果行（弹窗里信息更多） ---------- */
+
+.qf-panel .qf-result {
+    align-items: flex-start;
+    padding-top: 4px;
+    padding-bottom: 4px;
+    padding-left: 10px;
+}
+
+.qf-panel .qf-result .qf-dot {
+    margin-top: 6px;
+}
+
+.qf-panel .qf-main {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.qf-panel .qf-result .qf-name {
+    font-size: 14px;
+    line-height: 1.4;
+}
+
+.qf-panel .qf-meta {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 6px;
     margin-top: 2px;
-    font-size: 11.5px;
+    font-size: 11px;
     color: var(--text-muted);
-    line-height: 1.4;
 }
 
-.qf-meta .qf-dir,
-.qf-meta .qf-title {
+.qf-panel .qf-meta .qf-dir,
+.qf-panel .qf-meta .qf-title {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    max-width: 46%;
+    max-width: 100%;
 }
 
-.qf-meta .qf-tag {
+.qf-panel .qf-meta .qf-dir {
+    color: var(--text-faint);
+}
+
+.qf-panel .qf-meta .qf-tag {
     color: var(--text-muted);
-    font-size: 11px;
 }
 
-.qf-badge {
+.qf-panel .qf-badge {
+    flex: 0 0 auto;
     padding: 0 5px;
-    border-radius: 3px;
-    background: var(--background-modifier-border);
+    border-radius: 8px;
+    background: var(--background-secondary-alt, var(--background-secondary));
     color: var(--text-muted);
-    font-size: 10.5px;
-}
-
-/* ---------------- 空态 / 底部 ---------------- */
-
-.qf-empty {
-    padding: 36px 16px;
-    text-align: center;
-    color: var(--text-muted);
-    font-size: 13px;
-    line-height: 1.7;
-}
-
-.qf-foot {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 12px;
-    padding: 8px 16px;
-    border-top: 1px solid var(--background-modifier-border);
-    background: var(--background-secondary);
-    font-size: 11px;
-    /* 用 muted 不用 faint：faint 在深色主题下几乎读不出来 */
-    color: var(--text-muted);
-}
-
-.qf-foot span {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    white-space: nowrap;
-}
-
-.qf-modal .qf-foot kbd {
-    padding: 1px 4px;
-    border-radius: 3px;
-    border: 1px solid var(--background-modifier-border);
-    background: var(--background-primary);
-    color: var(--text-normal);
-    font-family: var(--font-monospace);
     font-size: 10px;
+    line-height: 15px;
+}
+
+/* 命中高亮：必须显式清掉主题的黄底 */
+.qf-panel mark.qf-hit,
+.qf-panel .qf-name mark,
+.qf-panel .qf-wname mark {
+    background: transparent;
+    color: var(--text-accent);
+    font-weight: 600;
+    padding: 0;
+}
+
+/* ---------- 空态 ---------- */
+
+.qf-panel .qf-empty {
+    padding: 18px 12px;
+    color: var(--text-muted);
+    font-size: 12px;
+    line-height: 1.6;
+    text-align: center;
+}
+
+/* ==========================================================================
+   弹窗宿主（命令面板里搜一次就关的那种）
+   ========================================================================== */
+
+.qf-modal {
+    /* Obsidian 的 .modal 宽度读这个变量，只写 width 会被默认 520px 卡住 */
+    --modal-width: min(760px, 94vw);
+    width: min(760px, 94vw);
+    max-width: 94vw;
+}
+
+.qf-modal .qf-container {
+    padding: 0;
+    overflow: hidden;
+}
+
+.qf-modal .qf-panel {
+    height: min(62vh, 560px);
+    border-radius: var(--modal-radius, 12px);
+}
+
+.qf-modal .qf-head {
+    padding: 12px 14px 10px;
+}
+
+.qf-modal .qf-input {
+    height: 34px;
+    font-size: 15px;
+    line-height: 34px;
+    border: none;
+    background: transparent;
+    padding: 0 2px;
+}
+
+.qf-modal .qf-input:focus {
     box-shadow: none;
+    border: none;
+}
+
+.qf-modal .qf-body {
+    padding-top: 2px;
+}
+
+.qf-modal .qf-result {
+    padding-left: 14px;
+    padding-right: 14px;
+    min-height: 34px;
 }

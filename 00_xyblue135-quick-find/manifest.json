@@ -1,9 +1,9 @@
 {
   "id": "00_xyblue135-quick-find",
   "name": "xyblue135 · 快速查找",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "minAppVersion": "1.5.0",
-  "description": "【xyblue135 开源插件】入口级笔记定位：标题拼音首字母（输入 fzdl 命中「反向代理负载均衡」）与子序列模糊匹配，支持 /分类 #标签 @状态 过滤；↑↓ 选择、Enter 打开、Ctrl+Enter 新标签、Shift+Enter 分屏、Alt+C 复制路径。索引走 metadataCache，首次打开才构建，不拖慢启动。",
+  "description": "【xyblue135 开源插件】左侧栏常驻的干净文章目录树：只列笔记，隐藏 fu_jian 与全部附件，并把「文章名/文章名.md」压平成一层；顶部搜索支持拼音首字母（fxdl）、/分类、#标签、@状态，↑↓ 上下、→← 展开折叠、Enter 打开。索引走 metadataCache，首屏只渲染已展开的部分，不拖慢启动。",
   "author": "xyblue135",
   "isDesktopOnly": false
 }

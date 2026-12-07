@@ -41,10 +41,19 @@ function toPy(name) {
 /* ---- 环境 ---- */
 const ROOT = "my_blog/00_docs";
 const vault = new harness.FakeVault(ROOT);
+const workspace = {
+    getLastOpenFiles: () => [],
+    onLayoutReady: () => { },
+    getLeavesOfType: () => [],
+    getLeftLeaf: () => null,
+    revealLeaf: () => { },
+    detachLeavesOfType: () => { },
+    openLinkText: () => { },
+};
 const app = {
     vault,
     metadataCache: new harness.FakeMetadataCache(vault),
-    workspace: { getLastOpenFiles: () => [] },
+    workspace,
 };
 
 let pass = 0, fail = 0;
@@ -208,6 +217,79 @@ function ok(name, cond, detail) {
     ok("fxdl 能出「反向代理」相关标题",
         fz.some((r) => r.item.py.indexOf("fzdl") >= 0 || r.item.name.indexOf("反") >= 0),
         fz.length ? fz[0].item.name : "无结果");
+
+    console.log("\n=== 8. 干净目录树（面板核心）===");
+    const tT = Date.now();
+    const tree = index.tree();
+    const treeMs = Date.now() - tT;
+    let folders = 0, notes = 0, maxDepth = 0;
+    const fujianNodes = [], flatMiss = [];
+    (function walk(node, depth) {
+        for (const c of node.children) {
+            if (c.type === "folder") {
+                folders++;
+                if (c.name === "fu_jian" || c.relPath.split("/").indexOf("fu_jian") >= 0) fujianNodes.push(c.relPath);
+                // 压平检查：目录里只有一篇同名笔记，说明压平漏了
+                if (c.children.length === 1 && c.children[0].type === "note" && c.children[0].name === c.name) {
+                    flatMiss.push(c.relPath);
+                }
+                walk(c, depth + 1);
+            } else {
+                notes++;
+                if (c.name === "fu_jian") fujianNodes.push(c.relPath);
+            }
+            maxDepth = Math.max(maxDepth, depth);
+        }
+    })(tree, 1);
+
+    ok("树里笔记数 = 索引条数", notes === index.items.length, notes + " vs " + index.items.length);
+    ok("树里没有任何 fu_jian 节点", fujianNodes.length === 0, fujianNodes.length ? "漏了 " + fujianNodes.slice(0, 3) : "0 个");
+    ok("同名目录已压平（无多余一层）", flatMiss.length === 0, flatMiss.length ? "漏压 " + flatMiss.slice(0, 3) : "0 个");
+    ok("树深度 <= 6", maxDepth <= 6, "最深 " + maxDepth + " 层");
+    ok("目录数 < 笔记数（说明压平生效）", folders < notes, folders + " 目录 vs " + notes + " 篇");
+    ok("树构建 < 500ms", treeMs < 500, treeMs + "ms");
+    console.log("    顶层分类 " + tree.children.length + " 个 / 目录 " + folders + " / 笔记 " + notes + " / 最深 " + maxDepth);
+
+    console.log("\n=== 9. 左侧面板渲染 ===");
+    const leaf = new harness.FakeLeaf(app);
+    leaf._plugin = plugin;
+    workspace.getLeftLeaf = () => leaf;
+    workspace.getLeavesOfType = (t) => (leaf.type === t ? [leaf] : []);
+    await plugin.activateView(false);
+    ok("视图已创建（type 正确）", !!leaf.view && leaf.view.getViewType() === "xyblue135-quick-find-view");
+
+    const panel = leaf.view && leaf.view.panel;
+    ok("面板已挂载且渲染出行", !!panel && panel.rows.length > 0, panel ? panel.rows.length + " 行" : "未挂载");
+    ok("DOM 行数与 rows 一致", !!panel && panel.body.children.length === panel.rows.length,
+        panel ? panel.body.children.length + " vs " + panel.rows.length : "-");
+    ok("首屏默认不渲染全部（按层数展开）", !!panel && panel.rows.length < folders + notes,
+        panel ? panel.rows.length + " / " + (folders + notes) : "-");
+    ok("首屏有选中项", !!panel && panel.rows.filter((r) => r.el.hasClass("is-active")).length === 1);
+
+    const firstRows = panel.rows.length;
+    panel.expandAll(true);
+    ok("全部展开 = 目录数+笔记数", panel.rows.length === folders + notes,
+        panel.rows.length + " vs " + (folders + notes));
+    panel.expandAll(false);
+    ok("全部折叠 = 只剩顶层分类", panel.rows.length === tree.children.length,
+        panel.rows.length + " vs " + tree.children.length);
+
+    const firstFolder = panel.rows.filter((r) => r.kind === "folder")[0];
+    if (firstFolder) {
+        firstFolder.el.dispatch("click");
+        ok("点目录行能展开", panel.rows.length > tree.children.length, panel.rows.length + " 行");
+        panel.rows.filter((r) => r.kind === "folder" && r.node === firstFolder.node)[0].el.dispatch("click");
+        ok("再点一次能折叠", panel.rows.length === tree.children.length, panel.rows.length + " 行");
+    }
+
+    panel.input.value = "fxdl";
+    panel.render();
+    ok("输入即切到搜索结果", panel.mode === "search" && panel.rows.length > 0,
+        panel.rows.length ? panel.rows.length + " 条" : "0 条");
+    panel.input.value = "";
+    panel.render();
+    ok("清空输入回到目录树", panel.mode === "tree", "当前 " + panel.mode);
+    console.log("    首屏 " + firstRows + " 行 / 全展开 " + (folders + notes) + " 行");
 
     console.log("\n" + "=".repeat(48));
     console.log(`通过 ${pass} / ${pass + fail}`);
