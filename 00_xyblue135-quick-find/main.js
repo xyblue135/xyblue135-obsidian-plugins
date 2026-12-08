@@ -26,6 +26,7 @@ const DEFAULT_SETTINGS = {
     showAiTitle: false,         // AI_title（和笔记名不一样时才显示）
     showAiTags: false,          // AI_tags（最多 3 个）
     showUpdated: false,         // updated 时间戳
+    staleDays: 90,              // 筛「未完成」时，超过这么多天没更新算搁置（原待完成工作台的阈值）
     expandedDirs: null,         // null = 未初始化，按 defaultExpandDepth 展开
 };
 
@@ -169,6 +170,7 @@ const FRESH_LABEL = { fresh: "可用", stale: "部分可用", old: "不可用" }
 const PRESETS = [
     { label: "未完成", token: "@undone", hint: "status: undone" },
     { label: "私密", token: "@unopen", hint: "visibility: unopen（树里整行 30% 透明度）" },
+    { label: "缺元", token: "@缺元", hint: "AI_title / AI_tags / AI_technical_depth / AI_summary_short 缺任一项" },
     { label: "需复核", token: "@过时", hint: "AI_freshness: 部分可用 + 不可用" },
     { label: "空壳", token: "@空", hint: "token_count < 100" },
     { label: "长篇", token: "@长2000", hint: "token_count >= 2000" },
@@ -225,6 +227,66 @@ function normalizeFreshness(v) {
 function numOf(v) {
     const n = Number(String(v == null ? "" : v).trim());
     return isFinite(n) ? n : 0;
+}
+
+/* ---------------- 新建笔记（吸收原「待完成工作台」的入口） ----------------
+ * 库里的结构是「分类/文章名/文章名.md」，所以新笔记不能直接落在分类目录下，
+ * 得自带一层同名目录，否则树里它会和别的笔记挤在同一层、压平规则也认不出来。 */
+
+/* frontmatter 时间戳：17 位 yyyyMMddHHmmssSSS（和库内 created / updated 同格式） */
+function stamp17(d) {
+    const t = d || new Date();
+    const p = (n, w) => String(n).padStart(w || 2, "0");
+    return t.getFullYear() + p(t.getMonth() + 1) + p(t.getDate()) +
+        p(t.getHours()) + p(t.getMinutes()) + p(t.getSeconds()) + p(t.getMilliseconds(), 3);
+}
+
+/* 文件名清洗：去掉路径分隔符与 Obsidian 链接里会出问题的字符，末尾的点和空格也去掉 */
+function sanitizeNoteName(raw) {
+    return String(raw == null ? "" : raw)
+        .replace(/[\\/:*?"<>|#^[\]]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .replace(/[. ]+$/g, "")
+        .slice(0, 80);
+}
+
+function newNotePath(folder, name) {
+    const f = String(folder || "").replace(/^\/+|\/+$/g, "");
+    const n = sanitizeNoteName(name);
+    if (!n) return "";
+    return (f ? f + "/" : "") + n + "/" + n + ".md";
+}
+
+/* 只写 5 个工作流键：AI_* 十键交给 metadata-ai 生成，不在这里编假值。
+ * 换行用 CRLF —— 库里正文都是 CRLF，混进 LF 会让 diff 整篇变动。 */
+function newNoteContent(name, now) {
+    const s = stamp17(now);
+    return [
+        "---",
+        "status: undone",
+        "visibility: unopen",
+        "created: " + s,
+        "updated: " + s,
+        "token_count: 0",
+        "---",
+        "",
+        "# " + sanitizeNoteName(name),
+        "",
+    ].join("\r\n");
+}
+
+/* 元数据缺项（原 undone-workbench 的「完成清单」核心）：只查四件最影响检索的事 */
+const META_FIELDS = ["AI_title", "AI_tags", "AI_technical_depth", "AI_summary_short"];
+
+function missingMeta(item) {
+    return META_FIELDS.filter((k) => {
+        if (k === "AI_title") return !(item.titles && item.titles.length);
+        if (k === "AI_tags") return !(item.tags && item.tags.length);
+        if (k === "AI_technical_depth") return item.depth == null;
+        if (k === "AI_summary_short") return !item.summary;
+        return false;
+    });
 }
 
 /* 排序器：query 里写 ~深度 / ~篇幅 / ~时间 / ~名称 时覆盖相关度排序 */
@@ -305,6 +367,7 @@ class QuickFindIndex {
                 py,
                 pyIndex: index,
             };
+            item.missing = missingMeta(item);
             items.push(item);
         }
         this.items = items;
@@ -360,6 +423,9 @@ class QuickFindIndex {
                 if (v === "新" || v === "fresh" || v === "可用") { out.flags.push({ type: "fresh", any: ["fresh"] }); continue; }
                 if (v === "部分可用" || v === "part") { out.flags.push({ type: "fresh", any: ["stale"] }); continue; }
                 if (v === "不可用" || v === "unusable") { out.flags.push({ type: "fresh", any: ["old"] }); continue; }
+                /* 元数据是否齐全：原来只有「待完成工作台」会告诉你差哪几项，现在一个条件就筛出来 */
+                if (v === "缺元" || v === "缺元数据" || v === "缺" || v === "nometa") { out.flags.push({ type: "missing" }); continue; }
+                if (v === "全元" || v === "元数据齐全" || v === "hasmeta") { out.flags.push({ type: "complete" }); continue; }
                 if (v === "空" || v === "empty" || v === "stub") { out.flags.push({ type: "size", max: 100 }); continue; }
                 if (v === "短" || v === "short") { out.flags.push({ type: "size", max: 800 }); continue; }
                 if ((m = /^(?:深|deep)(\d+)$/.exec(v))) { out.flags.push({ type: "depth", min: +m[1] }); continue; }
@@ -377,6 +443,10 @@ class QuickFindIndex {
         for (const f of flags) {
             if (f.type === "fresh") {
                 if (!item.freshness || f.any.indexOf(item.freshness) < 0) return false;
+            } else if (f.type === "missing") {
+                if (!item.missing || !item.missing.length) return false;
+            } else if (f.type === "complete") {
+                if (item.missing && item.missing.length) return false;
             } else if (f.type === "depth") {
                 if (item.depth == null || item.depth < f.min) return false;
             } else if (f.type === "size") {
@@ -646,12 +716,19 @@ class FinderPanel {
         this.input.addEventListener("keydown", (e) => this.onKey(e));
 
         const tools = head.createDiv({ cls: "qf-tools" });
+        /* 新建笔记：位置按「当前选中」推断 —— 选中的是笔记就建在它旁边，
+         * 选中的是目录就建在该目录下，什么都没选就落在搜索范围根上。 */
+        this.iconBtn(tools, "file-plus", "新建笔记（在当前选中的目录下）", () => this.openNewBar());
         this.iconBtn(tools, "chevrons-down", "全部展开", () => this.expandAll(true));
         this.iconBtn(tools, "chevrons-up", "全部折叠", () => this.expandAll(false));
 
         /* 常用命令条：把最高频的几个 @ 条件做成按钮，省得记语法 */
         this.presetsEl = root.createDiv({ cls: "qf-presets" });
         this.renderPresets();
+
+        /* 新建笔记条：平时收起，点 + 才展开（面板窄，不能常驻一个空输入框） */
+        this.newbarEl = root.createDiv({ cls: "qf-newbar is-hidden" });
+        this.buildNewBar();
 
         /* 筛选状态条：正在筛的时候才出现，告诉用户命中多少、可一键清空。
          * 不写这个的话，筛选后目录树少了半边，很容易以为文件被删了。 */
@@ -685,6 +762,95 @@ class FinderPanel {
         try { obsidian_1.setIcon(btn, icon); } catch (e) { btn.setText("·"); }
         btn.addEventListener("click", (e) => { e.preventDefault(); handler(); });
         return btn;
+    }
+
+    /* ---------- 新建笔记 ---------- */
+
+    /* 新建位置：选中的笔记 -> 它所在目录；选中的目录 -> 该目录；没选中 -> 搜索范围根。
+     * 返回的是「容器目录」，真实路径还会再加一层同名目录（见 newNotePath）。 */
+    newNoteFolder() {
+        const row = this.rows[this.active];
+        if (row && row.kind === "folder") return row.node.relPath || "";
+        if (row && row.kind === "note") return row.node.item.dirRel || "";
+        return "";
+    }
+
+    buildNewBar() {
+        const bar = this.newbarEl;
+        if (!bar) return;
+        bar.empty();
+        this.newbarDir = bar.createSpan({ cls: "qf-newbar-dir" });
+        this.newbarInput = bar.createEl("input", {
+            type: "text",
+            cls: "qf-newbar-input",
+            attr: { placeholder: "新笔记名，Enter 创建", spellcheck: "false", autocomplete: "off" },
+        });
+        /* 这个输入框在面板内部：keydown 不能冒泡给面板的 onKey，否则 ↑↓ 会去移动树 */
+        this.newbarInput.addEventListener("keydown", (e) => {
+            e.stopPropagation();
+            if (e.key === "Enter") { e.preventDefault(); this.commitNewNote(); }
+            else if (e.key === "Escape") { e.preventDefault(); this.closeNewBar(); this.focus(); }
+        });
+        const ok = bar.createEl("button", { cls: "qf-newbar-ok", text: "创建" });
+        ok.title = "Enter";
+        ok.addEventListener("click", (e) => { if (e && e.preventDefault) e.preventDefault(); this.commitNewNote(); });
+        const cancel = bar.createEl("button", { cls: "qf-newbar-cancel", text: "×" });
+        cancel.title = "取消（Esc）";
+        cancel.addEventListener("click", (e) => { if (e && e.preventDefault) e.preventDefault(); this.closeNewBar(); this.focus(); });
+    }
+
+    openNewBar(folder) {
+        if (!this.newbarEl) return;
+        const f = folder == null ? this.newNoteFolder() : folder;
+        /* 根上显示的必须是「00_docs」而不是「搜索范围根」：面板太窄，
+         * 三个字的提示会把路径整个吃掉，反而不如直接给范围末段。 */
+        const rootName = String(this.settings.rootFolder || "").split("/").filter(Boolean).pop() || "库根";
+        this.newbarEl.removeClass("is-hidden");
+        this.newbarDir.setText((f || rootName) + " /");
+        this.newbarDir.title = "将创建：" + newNotePath(f, "笔记名");
+        this.newbarInput.value = "";
+        if (this.newbarInput.focus) this.newbarInput.focus();
+    }
+
+    closeNewBar() {
+        if (!this.newbarEl) return;
+        this.newbarEl.addClass("is-hidden");
+        if (this.newbarInput) this.newbarInput.value = "";
+    }
+
+    async ensureFolder(path) {
+        const vault = this.app.vault;
+        const parts = String(path || "").split("/").filter(Boolean);
+        let cur = "";
+        for (const p of parts) {
+            cur = cur ? cur + "/" + p : p;
+            if (vault.getAbstractFileByPath(cur)) continue;
+            try { await vault.createFolder(cur); } catch (e) { /* 并发下可能已被建好 */ }
+        }
+    }
+
+    /* 创建：路径 = 分类/笔记名/笔记名.md，内容只写 5 个工作流键（AI_* 交给 metadata-ai）。
+     * 重名不覆盖，自动加「 2」「 3」。 */
+    async commitNewNote() {
+        const name = sanitizeNoteName(this.newbarInput && this.newbarInput.value);
+        if (!name) { new obsidian_1.Notice("先写个笔记名"); return; }
+        const folder = this.newNoteFolder();
+        const vault = this.app.vault;
+        let path = newNotePath(folder, name);
+        let i = 2;
+        while (vault.getAbstractFileByPath(path)) path = newNotePath(folder, name + " " + i++);
+        try {
+            const dir = path.slice(0, path.lastIndexOf("/"));
+            if (dir) await this.ensureFolder(dir);
+            const file = await vault.create(path, newNoteContent(name, new Date()));
+            this.closeNewBar();
+            this.index.markDirty();
+            this.render();
+            new obsidian_1.Notice("已创建 " + path);
+            try { if (file) this.app.workspace.getLeaf("tab").openFile(file); } catch (e) { }
+        } catch (e) {
+            new obsidian_1.Notice("创建失败：" + (e && e.message ? e.message : e));
+        }
     }
 
     /* ---------- 常用命令条 ---------- */
@@ -889,7 +1055,22 @@ class FinderPanel {
         } else {
             open = new Set();
         }
-        return { q, total: items.length, matched, counts, open, sorter: SORTERS[parsed.sort] || null };
+        /* 筛「未完成」时顺带报一次全局进度：完成率 + 搁置多久。
+         * 这是原「待完成工作台」里唯一没法在树上直接看出来的东西
+         * （树上只告诉你「哪些目录里还有没写完的」）。 */
+        let stats = null;
+        if (parsed.states.indexOf("undone") >= 0) {
+            const staleDays = Number(this.settings.staleDays) || 90;
+            const cut = Date.now() - staleDays * 86400000;
+            let done = 0, stale = 0;
+            for (const it of this.index.items) {
+                if (it.status === "done") done++;
+                else if (it.status === "undone" && it.updated && it.updated < cut) stale++;
+            }
+            const all = this.index.items.length;
+            stats = { done, all, stale, staleDays, rate: all ? Math.round((done / all) * 1000) / 10 : 0 };
+        }
+        return { q, total: items.length, matched, counts, open, stats, sorter: SORTERS[parsed.sort] || null };
     }
 
     /* 筛选态下目录是否展开：只有一个来源 —— 这次筛选里用户点开过哪些目录 */
@@ -921,6 +1102,13 @@ class FinderPanel {
             this.onInput();
             this.focus();
         });
+        /* 筛未完成时的第二行：完成率与搁置数（全局口径，不是命中集的） */
+        if (f.stats) {
+            const sub = bar.createDiv({ cls: "qf-hit-sub" });
+            sub.setText("完成率 " + f.stats.rate + "%（" + f.stats.done + "/" + f.stats.all + "）· 搁置 ≥" +
+                f.stats.staleDays + " 天 " + f.stats.stale + " 篇");
+            sub.title = "搁置 = 未完成且 updated 早于 " + f.stats.staleDays + " 天前；阈值可在插件设置里改";
+        }
     }
 
     renderChildren(node, depth) {
@@ -969,6 +1157,14 @@ class FinderPanel {
             row.createSpan({ cls: "qf-wcount", text: String(node.total) });
         }
         row.title = node.relPath + (f ? " · 命中 " + (f.counts.get(node.relPath) || 0) + " / 共 " + node.total + " 篇" : " · " + node.total + " 篇");
+        /* 目录行右侧的「+」：悬停才显形，点它在这个目录下新建（不用先把目录展开再找位置） */
+        const add = row.createSpan({ cls: "qf-folder-add" });
+        try { obsidian_1.setIcon(add, "plus"); } catch (e) { add.setText("+"); }
+        add.title = "在「" + (node.relPath || "根") + "」下新建笔记";
+        add.addEventListener("click", (e) => {
+            if (e) { e.stopPropagation(); if (e.preventDefault) e.preventDefault(); }
+            this.openNewBar(node.relPath);
+        });
         row.addEventListener("click", () => this.toggleFolder(node));
         return row;
     }
@@ -1075,6 +1271,7 @@ class FinderPanel {
         if (item.verified) bits.push("验证 " + fmtDate(item.verified));
         if (item.updated) bits.push("更新 " + fmtDate(item.updated));
         if (bits.length) { lines.push(""); lines.push(bits.join(" · ")); }
+        if (item.missing && item.missing.length) lines.push("元数据缺：" + item.missing.join(" / "));
         if (item.freshNote) lines.push(item.freshNote);
         return lines.join("\n");
     }
@@ -1193,6 +1390,14 @@ class FinderPanel {
         e.preventDefault();
         const menu = new obsidian_1.Menu();
         menu.addItem((i) => i.setTitle("在新标签页打开").setIcon("file-plus").onClick(() => this.openItem(item, { ctrlKey: true })));
+        /* 缺元数据时才出现：这就是原「待完成工作台」最有用的一条引导 ——
+         * 不用切面板，右键就能把这篇交给 metadata-ai 补全。 */
+        if (item.missing && item.missing.length) {
+            menu.addItem((i) => i.setTitle("生成 AI 元数据（缺 " + item.missing.length + " 项）")
+                .setIcon("sparkles")
+                .onClick(() => this.generateMeta(item)));
+        }
+        menu.addItem((i) => i.setTitle("在此目录下新建笔记").setIcon("plus").onClick(() => this.openNewBar(item.dirRel || "")));
         menu.addItem((i) => i.setTitle("在默认文件树中显示").setIcon("folder-tree").onClick(() => {
             try { this.app.showInFolder(item.path); } catch (err) { }
         }));
@@ -1200,6 +1405,17 @@ class FinderPanel {
             try { navigator.clipboard.writeText(item.path); } catch (err) { }
         }));
         menu.showAtMouseEvent(e);
+    }
+
+    /* 打开笔记再触发 metadata-ai 的生成命令。延时是因为切文件后编辑器要一帧才就绪，
+     * 立刻执行命令会作用在上一个活动文件上。 */
+    generateMeta(item) {
+        const cmd = "00_xyblue135-metadata-ai:generate-summary-and-tags";
+        try { this.app.workspace.openLinkText(item.path, "", false); } catch (e) { }
+        window.setTimeout(() => {
+            try { this.app.commands.executeCommandById(cmd); }
+            catch (e) { new obsidian_1.Notice("未找到 AI 元数据插件（可能未启用）"); }
+        }, 500);
     }
 }
 
@@ -1357,6 +1573,20 @@ class QuickFindSettingTab extends obsidian_1.PluginSettingTab {
                     this.plugin.refreshViews();
                 }));
 
+        containerEl.createEl("h4", { text: "待完成进度" });
+        new obsidian_1.Setting(containerEl)
+            .setName("搁置阈值（天）")
+            .setDesc("筛「未完成」时，状态条会把 updated 早于这么多天的笔记算作搁置（原「待完成工作台」的阈值）。")
+            .addSlider((s) => s
+                .setLimits(30, 365, 5)
+                .setValue(Number(this.plugin.settings.staleDays) || 90)
+                .setDynamicTooltip()
+                .onChange(async (v) => {
+                    this.plugin.settings.staleDays = v;
+                    await this.plugin.saveSettings();
+                    this.plugin.refreshViews();
+                }));
+
         containerEl.createEl("h4", { text: "第二行补充信息" });
         containerEl.createEl("p", { cls: "setting-item-description" }).setText(
             "勾选后笔记行变成两行：第一行名字 + 时效，第二行放这些内容，不点进去也能知道这篇在讲什么。" +
@@ -1419,7 +1649,7 @@ class QuickFindSettingTab extends obsidian_1.PluginSettingTab {
 
         containerEl.createEl("h4", { text: "查询语法" });
         containerEl.createEl("p", { cls: "setting-item-description" }).setText(
-            "空格分隔 = AND；如 fxdl（拼音首字母）、反向代理（字面）、/网络（目录）、#homelab（标签）、@undone（状态）。"
+            "空格分隔 = AND；如 fxdl（拼音首字母）、反向代理（字面）、/网络（目录）、#homelab（标签）、@undone（状态）、@缺元（AI 元数据缺项）。"
         );
         containerEl.createEl("p", { cls: "setting-item-description" }).setText(
             "条件不会切到另一个「结果列表页」，而是在目录树上剪枝：没命中的目录整段收起来，命中的笔记还在原来的分类下面，目录右侧给出「命中/总数」。"
@@ -1459,6 +1689,11 @@ class QuickFindPlugin extends obsidian_1.Plugin {
                 this.refreshViews();
                 new obsidian_1.Notice("索引已重建：" + this.index.items.length + " 篇笔记");
             },
+        });
+        this.addCommand({
+            id: "new-note",
+            name: "新建笔记（在面板当前选中的目录下）",
+            callback: () => this.newNoteFromCommand(),
         });
 
         // 侧栏图标：默认关（用户明确不要，只留左侧面板 tab）
@@ -1529,6 +1764,13 @@ class QuickFindPlugin extends obsidian_1.Plugin {
         return leaf;
     }
 
+    /* 命令面板入口：先确保面板开着，再把新建条展开 */
+    async newNoteFromCommand() {
+        const leaf = await this.activateView(true);
+        const view = leaf && leaf.view;
+        if (view && view.panel) view.panel.openNewBar();
+    }
+
     async loadSettings() {
         this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
     }
@@ -1546,3 +1788,9 @@ module.exports.normalizeFreshness = normalizeFreshness;
 module.exports.FRESH_LABEL = FRESH_LABEL;
 module.exports.PRESETS = PRESETS;
 module.exports.slotOfToken = slotOfToken;
+/* 新建笔记相关的纯函数（测试直接验路径与模板文本） */
+module.exports.META_FIELDS = META_FIELDS;
+module.exports.stamp17 = stamp17;
+module.exports.sanitizeNoteName = sanitizeNoteName;
+module.exports.newNotePath = newNotePath;
+module.exports.newNoteContent = newNoteContent;

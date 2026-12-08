@@ -95,8 +95,8 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 4px;
-    padding: 0 10px 7px;
+    gap: 3px;
+    padding: 0 8px 7px;
     flex: 0 0 auto;
     border-bottom: 1px solid var(--background-modifier-border);
 }
@@ -104,12 +104,12 @@
 .qf-panel .qf-chip {
     flex: 0 0 auto;
     height: 19px;
-    padding: 0 8px;
+    padding: 0 6px;
     border: 1px solid var(--background-modifier-border);
     border-radius: 10px;
     background: var(--background-secondary);
     color: var(--text-muted);
-    font-size: 11px;
+    font-size: 10.5px;
     line-height: 17px;
     box-shadow: none;
     cursor: pointer;
@@ -128,6 +128,74 @@
     border-color: var(--interactive-accent);
 }
 
+/* ---------- 新建笔记条（点 + 才出现） ---------- */
+
+.qf-panel .qf-newbar {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: 0 0 auto;
+    padding: 5px 10px 6px;
+    border-bottom: 1px solid var(--background-modifier-border);
+    background: var(--background-secondary);
+}
+
+.qf-panel .qf-newbar.is-hidden {
+    display: none;
+}
+
+/* 目标目录：窄面板放不下完整路径，靠省略号截，悬停看全 */
+.qf-panel .qf-newbar-dir {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 46%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 10px;
+    color: var(--text-faint);
+}
+
+.qf-panel .qf-newbar-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 22px;
+    padding: 0 6px;
+    font-size: 12px;
+    border-radius: 4px;
+}
+
+.qf-panel .qf-newbar-ok,
+.qf-panel .qf-newbar-cancel {
+    flex: 0 0 auto;
+    height: 20px;
+    padding: 0 7px;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 11px;
+    line-height: 18px;
+    box-shadow: none;
+    cursor: pointer;
+}
+
+.qf-panel .qf-newbar-ok {
+    color: var(--text-on-accent);
+    background: var(--interactive-accent);
+    border-color: var(--interactive-accent);
+}
+
+.qf-panel .qf-newbar-cancel {
+    padding: 0 5px;
+    font-size: 13px;
+}
+
+.qf-panel .qf-newbar-ok:hover,
+.qf-panel .qf-newbar-cancel:hover {
+    filter: brightness(1.08);
+}
+
 /* ---------- 筛选状态条（只在筛的时候出现） ---------- */
 
 /* 筛选是「在树上剪枝」：没命中的目录整段消失，很容易被误读成文件没了。
@@ -135,6 +203,7 @@
 .qf-panel .qf-hitbar {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 6px;
     flex: 0 0 auto;
     padding: 3px 10px 4px;
@@ -143,6 +212,17 @@
     color: var(--text-muted);
     background: var(--background-secondary);
     border-bottom: 1px solid var(--background-modifier-border);
+}
+
+/* 筛未完成时的第二行：完成率 / 搁置数 */
+.qf-panel .qf-hit-sub {
+    flex: 1 0 100%;
+    order: 3;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-faint);
+    font-variant-numeric: tabular-nums;
 }
 
 .qf-panel .qf-hitbar.is-hidden {
@@ -259,6 +339,36 @@
 
 .qf-panel .qf-folder.is-hit .qf-wname {
     color: var(--text-normal);
+}
+
+/* 目录行右侧的「+」：平时透明，悬停该行才显形。
+ * 每行都挂一个加号的话，这棵树会立刻变吵 —— 新建是低频动作。 */
+.qf-panel .qf-folder-add {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    margin-left: 2px;
+    border-radius: 3px;
+    color: var(--text-faint);
+    opacity: 0;
+    cursor: pointer;
+}
+
+.qf-panel .qf-row:hover .qf-folder-add {
+    opacity: 1;
+}
+
+.qf-panel .qf-folder-add:hover {
+    color: var(--text-normal);
+    background: var(--background-modifier-hover);
+}
+
+.qf-panel .qf-folder-add .svg-icon {
+    width: 12px;
+    height: 12px;
 }
 
 /* 笔记行 */

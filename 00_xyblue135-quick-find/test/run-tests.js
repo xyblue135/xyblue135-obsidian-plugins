@@ -73,7 +73,7 @@ function ok(name, cond, detail) {
     index.build();
     const buildMs = Date.now() - t0;
     ok("索引条数 > 700", index.items.length > 700, "实际 " + index.items.length + " 篇");
-    ok("构建耗时 < 500ms", buildMs < 500, buildMs + "ms");
+    ok("构建耗时 < 1500ms（首次要真读 766 个文件，冷缓存时会到 700ms 上下）", buildMs < 1500, buildMs + "ms");
 
     const withStatus = index.items.filter((i) => i.status).length;
     const withTags = index.items.filter((i) => i.tags.length).length;
@@ -714,6 +714,115 @@ function ok(name, cond, detail) {
         panel.expandAll(true);
         ok("三个开关关掉后回到单行",
             panel.rows.filter((r) => r.kind === "note" && r.el.children.some((c) => c.hasClass("qf-detail"))).length === 0);
+    }
+
+    /* ---- 12. 缺元数据筛选 + 新建笔记（吸收原「待完成工作台」） ---- */
+    console.log("\n=== 12. 缺元数据 + 新建笔记 ===");
+    {
+        const META = QuickFindPlugin.META_FIELDS;
+        const miss = index.items.filter((x) => x.missing.length > 0);
+        ok("索引里带 missing 缺项清单",
+            index.items.every((x) => Array.isArray(x.missing)) && miss.length > 0,
+            miss.length + " 篇缺元数据");
+        ok("缺项名只来自 4 个白名单字段",
+            miss.every((x) => x.missing.every((k) => META.indexOf(k) >= 0)),
+            META.join(" / "));
+        const rMiss = index.search("@缺元");
+        ok("@缺元 只返回缺项的笔记",
+            rMiss.length === miss.length && rMiss.every((r) => r.item.missing.length > 0),
+            rMiss.length + " 篇");
+        const rFull = index.search("@全元");
+        ok("@全元 与 @缺元 互补、不重叠、合起来是全集",
+            rFull.length + rMiss.length === index.items.length &&
+            rFull.every((r) => r.item.missing.length === 0),
+            rFull.length + " 篇齐全");
+
+        // 面板：缺元命令
+        panel.input.value = "";
+        panel.render();
+        const chipMiss = panel.chips.find((c) => c.token === "@缺元");
+        ok("命令条里有「缺元」", !!chipMiss, chipMiss ? chipMiss.el.textContent : "无");
+        chipMiss.el.dispatch("click");
+        ok("点「缺元」就地剪枝（仍是树，不跳页）",
+            panel.mode === "filter" && panel.filter.total === rMiss.length &&
+            panel.rows.every((r) => r.kind === "folder"),
+            panel.filter.total + " 篇 / " + panel.rows.length + " 个目录");
+        panel.input.value = "";
+        panel.render();
+
+        // 新建笔记：路径 / 清洗 / 模板
+        ok("路径自带一层同名目录",
+            QuickFindPlugin.newNotePath("0_代码", "测试笔记") === "0_代码/测试笔记/测试笔记.md",
+            QuickFindPlugin.newNotePath("0_代码", "测试笔记"));
+        ok("根目录下也能建（不出现前导斜杠）",
+            QuickFindPlugin.newNotePath("", "测试") === "测试/测试.md",
+            QuickFindPlugin.newNotePath("", "测试"));
+        ok("名字里的路径与链接字符被清洗",
+            QuickFindPlugin.sanitizeNoteName('a/b:c*d?"e#f') === "a b c d e f",
+            QuickFindPlugin.sanitizeNoteName('a/b:c*d?"e#f'));
+        ok("空名字不给路径", QuickFindPlugin.newNotePath("x", "   ") === "");
+        const body = QuickFindPlugin.newNoteContent("新笔记", new Date(2026, 11, 8, 23, 26, 42, 123));
+        ok("模板只写 5 个工作流键（AI_* 交给 metadata-ai）",
+            /^---\r\nstatus: undone\r\nvisibility: unopen\r\n/.test(body) &&
+            /token_count: 0/.test(body) && body.indexOf("AI_") < 0,
+            body.split("\r\n")[1] + " …");
+        ok("时间戳是 17 位 yyyyMMddHHmmssSSS",
+            /created: 20261208232642123/.test(body) && /updated: 20261208232642123/.test(body),
+            QuickFindPlugin.stamp17(new Date(2026, 11, 8, 23, 26, 42, 123)));
+        ok("新文件用 CRLF（和库里正文一致，避免整篇 diff）",
+            body.indexOf("\r\n") > 0 && body.indexOf("\n\n") < 0);
+
+        // 面板：新建条 + 提交
+        panel.input.value = "";
+        panel.render();
+        /* 目录行右侧的「+」：点它只开新建条，不能顺带把目录展开/折叠 */
+        const fRow = panel.rows.find((r) => r.kind === "folder");
+        const addBtn = fRow && fRow.el.children.find((c) => c.hasClass("qf-folder-add"));
+        ok("目录行右侧有「+」（悬停显形）", !!addBtn, fRow ? fRow.node.relPath : "无目录行");
+        const rowsBeforeAdd = panel.rows.length;
+        if (addBtn) addBtn.dispatch("click", { stopPropagation() { }, preventDefault() { } });
+        ok("点目录行的「+」只开新建条、不动树的展开",
+            panel.rows.length === rowsBeforeAdd && !panel.newbarEl.hasClass("is-hidden") &&
+            panel.newbarDir.textContent.indexOf(fRow.node.name) >= 0,
+            "行数 " + panel.rows.length + " / 目标 " + panel.newbarDir.textContent);
+        panel.closeNewBar();
+        panel.openNewBar("0_代码");
+        ok("点 + 展开新建条并指向当前目录",
+            !panel.newbarEl.hasClass("is-hidden") && panel.newbarDir.textContent.indexOf("0_代码") >= 0,
+            panel.newbarDir.textContent);
+        const writes = [];
+        vault.createFolder = async (p) => { writes.push("dir:" + p); };
+        vault.create = async (p, data) => { writes.push("file:" + p); return { path: p }; };
+        panel.newbarInput.value = "我的新文章";
+        await panel.commitNewNote();
+        ok("提交后按「分类/名字/名字.md」落盘",
+            writes.indexOf("file:0_代码/我的新文章/我的新文章.md") >= 0,
+            writes.join(" | "));
+        ok("提交后新建条自己收起", panel.newbarEl.hasClass("is-hidden"));
+        panel.openNewBar("");
+        panel.newbarInput.value = "  ";
+        const before = writes.length;
+        await panel.commitNewNote();
+        ok("空名字不落盘", writes.length === before, "写入次数未变");
+        panel.closeNewBar();
+        delete vault.create;
+        delete vault.createFolder;
+
+        // 筛未完成时的进度条（原待完成工作台的核心信息）
+        panel.input.value = "@undone";
+        panel.render();
+        const st = panel.filter.stats;
+        ok("筛未完成时算完成率与搁置数",
+            !!st && st.all === index.items.length && st.done > 0 && st.stale >= 0 && st.rate > 0 && st.rate < 100,
+            st ? "完成率 " + st.rate + "%（" + st.done + "/" + st.all + "）· 搁置 " + st.stale : "无");
+        ok("状态条第二行显示进度",
+            panel.hitbarEl.children.some((c) => c.hasClass("qf-hit-sub") &&
+                /完成率/.test(c.textContent || "")),
+            (panel.hitbarEl.children.find((c) => c.hasClass("qf-hit-sub")) || {}).textContent || "无");
+        panel.input.value = "";
+        panel.render();
+        ok("不筛未完成时不显示进度行",
+            !panel.hitbarEl.children.some((c) => c.hasClass("qf-hit-sub")));
     }
 
     console.log("\n" + "=".repeat(48));
