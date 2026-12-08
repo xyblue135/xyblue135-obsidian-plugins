@@ -18,7 +18,7 @@ Module._load = function (request, parent, isMain) {
     return origLoad.apply(this, arguments);
 };
 
-const QuickFindPlugin = require("../main.js");
+const FilesDiyPlugin = require("../main.js");
 
 /* ---- 测试侧工具：汉字 -> 首字母 ---- */
 const CH2L = new Map();
@@ -39,7 +39,7 @@ function toPy(name) {
 }
 
 /* ---- 环境 ---- */
-const ROOT = "my_blog/00_docs";
+const ROOT = "00-files-diy-files-diy-files-diy-files-diy";
 const vault = new harness.FakeVault(ROOT);
 const workspace = {
     getLastOpenFiles: () => [],
@@ -64,7 +64,7 @@ function ok(name, cond, detail) {
 }
 
 (async function main() {
-    const plugin = new QuickFindPlugin(app, { dir: "plugins/00_xyblue135-quick-find" });
+    const plugin = new FilesDiyPlugin(app, { dir: "plugins/00_xyblue135-files-diy" });
     await plugin.onload();
     const index = plugin.index;
 
@@ -257,7 +257,7 @@ function ok(name, cond, detail) {
     workspace.getLeftLeaf = () => leaf;
     workspace.getLeavesOfType = (t) => (leaf.type === t ? [leaf] : []);
     await plugin.activateView(false);
-    ok("视图已创建（type 正确）", !!leaf.view && leaf.view.getViewType() === "xyblue135-quick-find-view");
+    ok("视图已创建（type 正确）", !!leaf.view && leaf.view.getViewType() === "xyblue135-files-diy-view");
 
     const panel = leaf.view && leaf.view.panel;
     ok("面板已挂载且渲染出行", !!panel && panel.rows.length > 0, panel ? panel.rows.length + " 行" : "未挂载");
@@ -673,8 +673,8 @@ function ok(name, cond, detail) {
             tip.split("\n").length + " 行");
 
         /* ---- 时效三档：纯文本、文字标签、三档都可查 ---- */
-        const FRESH_LABEL = QuickFindPlugin.FRESH_LABEL;
-        const normalizeFreshness = QuickFindPlugin.normalizeFreshness;
+        const FRESH_LABEL = FilesDiyPlugin.FRESH_LABEL;
+        const normalizeFreshness = FilesDiyPlugin.normalizeFreshness;
 
         ok("三档文案已改为纯文本",
             FRESH_LABEL.fresh === "可用" && FRESH_LABEL.stale === "部分可用" && FRESH_LABEL.old === "不可用",
@@ -735,7 +735,7 @@ function ok(name, cond, detail) {
     /* ---- 11. 常用命令条 + 第二行补充信息 ---- */
     console.log("\n=== 11. 常用命令条 + 第二行详情 ===");
     {
-        const PRESETS = QuickFindPlugin.PRESETS;
+        const PRESETS = FilesDiyPlugin.PRESETS;
         ok("常用命令第一项是「未完成」", !!PRESETS[0] && PRESETS[0].token === "@undone",
             PRESETS[0] ? PRESETS[0].label + " -> " + PRESETS[0].token : "空");
         ok("每个常用命令都有 label/token/hint", PRESETS.every((p) => p.label && p.token && p.hint),
@@ -869,7 +869,7 @@ function ok(name, cond, detail) {
     /* ---- 12. 缺元数据筛选 + 新建笔记（吸收原「待完成工作台」） ---- */
     console.log("\n=== 12. 缺元数据 + 新建笔记 ===");
     {
-        const META = QuickFindPlugin.META_FIELDS;
+        const META = FilesDiyPlugin.META_FIELDS;
         const miss = index.items.filter((x) => x.missing.length > 0);
         ok("索引里带 missing 缺项清单",
             index.items.every((x) => Array.isArray(x.missing)) && miss.length > 0,
@@ -902,23 +902,23 @@ function ok(name, cond, detail) {
 
         // 新建笔记：路径 / 清洗 / 模板
         ok("路径自带一层同名目录",
-            QuickFindPlugin.newNotePath("0_代码", "测试笔记") === "0_代码/测试笔记/测试笔记.md",
-            QuickFindPlugin.newNotePath("0_代码", "测试笔记"));
+            FilesDiyPlugin.newNotePath("0_代码", "测试笔记") === "0_代码/测试笔记/测试笔记.md",
+            FilesDiyPlugin.newNotePath("0_代码", "测试笔记"));
         ok("根目录下也能建（不出现前导斜杠）",
-            QuickFindPlugin.newNotePath("", "测试") === "测试/测试.md",
-            QuickFindPlugin.newNotePath("", "测试"));
+            FilesDiyPlugin.newNotePath("", "测试") === "测试/测试.md",
+            FilesDiyPlugin.newNotePath("", "测试"));
         ok("名字里的路径与链接字符被清洗",
-            QuickFindPlugin.sanitizeNoteName('a/b:c*d?"e#f') === "a b c d e f",
-            QuickFindPlugin.sanitizeNoteName('a/b:c*d?"e#f'));
-        ok("空名字不给路径", QuickFindPlugin.newNotePath("x", "   ") === "");
-        const body = QuickFindPlugin.newNoteContent("新笔记", new Date(2026, 11, 8, 23, 26, 42, 123));
+            FilesDiyPlugin.sanitizeNoteName('a/b:c*d?"e#f') === "a b c d e f",
+            FilesDiyPlugin.sanitizeNoteName('a/b:c*d?"e#f'));
+        ok("空名字不给路径", FilesDiyPlugin.newNotePath("x", "   ") === "");
+        const body = FilesDiyPlugin.newNoteContent("新笔记", new Date(2026, 11, 8, 23, 26, 42, 123));
         ok("模板只写 5 个工作流键（AI_* 交给 metadata-ai）",
             /^---\r\nstatus: undone\r\nvisibility: unopen\r\n/.test(body) &&
             /token_count: 0/.test(body) && body.indexOf("AI_") < 0,
             body.split("\r\n")[1] + " …");
         ok("时间戳是 17 位 yyyyMMddHHmmssSSS",
             /created: 20261208232642123/.test(body) && /updated: 20261208232642123/.test(body),
-            QuickFindPlugin.stamp17(new Date(2026, 11, 8, 23, 26, 42, 123)));
+            FilesDiyPlugin.stamp17(new Date(2026, 11, 8, 23, 26, 42, 123)));
         ok("新文件用 CRLF（和库里正文一致，避免整篇 diff）",
             body.indexOf("\r\n") > 0 && body.indexOf("\n\n") < 0);
 
@@ -946,8 +946,11 @@ function ok(name, cond, detail) {
         panel.newbarInput.value = "我的新文章";
         await panel.commitNewNote();
         ok("提交后按「分类/名字/名字.md」落盘",
-            writes.indexOf("file:0_代码/我的新文章/我的新文章.md") >= 0,
+            writes.indexOf("file:" + ROOT + "/0_代码/我的新文章/我的新文章.md") >= 0,
             writes.join(" | "));
+        ok("新建笔记同时建好空 fu_jian 附件仓",
+            writes.indexOf("dir:" + ROOT + "/0_代码/我的新文章/fu_jian") >= 0,
+            writes.filter((w) => w.endsWith("/fu_jian")).join(" | "));
         ok("提交后新建条自己收起", panel.newbarEl.hasClass("is-hidden"));
         panel.openNewBar("");
         panel.newbarInput.value = "  ";
@@ -973,6 +976,48 @@ function ok(name, cond, detail) {
         panel.render();
         ok("不筛未完成时不显示进度行",
             !panel.hitbarEl.children.some((c) => c.hasClass("qf-hit-sub")));
+    }
+
+    /* ---- 11. 白名单自治范围（2.0.0） ---- */
+    console.log("\n=== 11. 白名单目录（自治系统） ===");
+    {
+        const W = ROOT;
+        ok("白名单内路径：纳入", FilesDiyPlugin.pathInWhitelist(W + "/0_代码/a.md", [W]));
+        ok("白名单外的根目录：排除", !FilesDiyPlugin.pathInWhitelist("0_代码/a.md", [W]));
+        ok("前缀相似的兄弟目录不误吃", !FilesDiyPlugin.pathInWhitelist(W + "-old/a.md", [W]));
+        ok("空白名单 = 接管全库（兼容旧配置）", FilesDiyPlugin.pathInWhitelist("任意/位置.md", []));
+        ok("normalizeWhitelist 支持多行/逗号与去斜杠",
+            JSON.stringify(FilesDiyPlugin.normalizeWhitelist("/A/B/, C\n\n")) === JSON.stringify(["A/B", "C"]),
+            JSON.stringify(FilesDiyPlugin.normalizeWhitelist("/A/B/, C\n\n")));
+        ok("索引里的路径一律是库根相对完整路径",
+            index.items.length > 0 && index.items.every((it) => it.rel.indexOf(W + "/") === 0),
+            index.items.length ? index.items[0].rel : "-");
+        ok("树的顶层是分类（白名单容器层被隐藏）",
+            panel.rows.length > 0 && panel.rows[0].kind === "folder" && panel.rows[0].node.relPath !== W,
+            panel.rows.length ? panel.rows[0].node.relPath : "-");
+        /* 顶部工具栏不再有「新建」按钮：入口统一到右键 */
+        const toolBtns = (panel.toolsEl && panel.toolsEl.children) || [];
+        ok("顶部工具栏只剩展开/折叠，没有新建按钮",
+            toolBtns.length === 2 && !toolBtns.some((b) => /新建/.test(String(b.title || ""))),
+            toolBtns.map((b) => b.title).join(" | "));
+
+        /* 目录行右键：功能卡里第一项就是「新建笔记」 */
+        const folderRow = panel.rows.find((r) => r.kind === "folder");
+        ok("有可右键的目录行", !!folderRow, folderRow ? folderRow.node.relPath : "-");
+        if (folderRow) {
+            folderRow.el.dispatch("contextmenu", { preventDefault() { } });
+            const menu = harness.Menu.last;
+            const titles = (menu && menu.items || []).map((i) => i._title || "");
+            ok("目录行右键菜单里有「新建笔记」", titles.indexOf("新建笔记") >= 0, titles.join(" | "));
+            const newItem = (menu && menu.items || []).find((i) => i._title === "新建笔记");
+            if (newItem && newItem._fn) {
+                newItem._fn();
+                ok("右键新建指向被点的那个目录",
+                    !panel.newbarEl.hasClass("is-hidden") && panel.newbarDir.title.indexOf(folderRow.node.relPath) >= 0,
+                    panel.newbarDir.title);
+                panel.closeNewBar();
+            }
+        }
     }
 
     console.log("\n" + "=".repeat(48));

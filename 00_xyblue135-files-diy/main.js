@@ -1,5 +1,5 @@
 /*
- * xyblue135 · 快速查找
+ * xyblue135 · files-diy
  * 类型：xyblue135 开源插件
  * 说明：入口级笔记定位器。核心是「键盘流 + 拼音首字母」：
  *       - 输入 fzdl 就能找到「反向代理负载均衡」（标题逐字转拼音首字母后做子序列匹配）
@@ -12,8 +12,29 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 const obsidian_1 = require("obsidian");
 
+/* 白名单：只有「库根下的这些目录」纳入管理，其余文件夹（以及库根散文件）一概不看。
+ * 写目录名或相对库根的路径都行，例如 "00-files-diy-files-diy-files-diy-files-diy"。
+ * 留空 = 管全库（仅为兼容旧配置，不推荐）。 */
+const DEFAULT_WHITELIST = ["00-files-diy-files-diy-files-diy-files-diy"];
+
+/* 白名单统一成「去掉首尾斜杠的相对路径数组」：允许用户写多行、逗号分隔，或只写目录名 */
+function normalizeWhitelist(v) {
+    const list = Array.isArray(v) ? v : String(v == null ? "" : v).split(/[\n,，]/);
+    return list
+        .map((s) => String(s == null ? "" : s).trim().replace(/^\/+|\/+$/g, ""))
+        .filter(Boolean);
+}
+
+/* 路径是否落在白名单目录内。roots 为空 = 接管全库（兼容旧配置）。
+ * 必须带 "/" 边界，否则 "00-files-diy" 会误吃 "00-files-diy-old/x.md"。 */
+function pathInWhitelist(p, roots) {
+    const list = normalizeWhitelist(roots);
+    if (!list.length) return true;
+    return list.some((r) => p === r || p.indexOf(r + "/") === 0);
+}
+
 const DEFAULT_SETTINGS = {
-    rootFolder: "my_blog/00_docs",
+    whitelist: DEFAULT_WHITELIST.slice(),
     pinyinEnabled: true,
     markUndone: true,
     autoOpenPanel: true,        // 启动时在左侧栏打开干净目录树
@@ -61,7 +82,7 @@ function ensurePinyin(app, pluginDir) {
             script.onload = finish;
             script.onerror = () => {
                 // 拼音表缺失不致命：搜索降级为纯文本匹配
-                console.warn("[quick-find] lib/pinyin.js 加载失败，拼音搜索已降级");
+                console.warn("[files-diy] lib/pinyin.js 加载失败，拼音搜索已降级");
                 PINYIN_MAP = new Map();
                 resolve(PINYIN_MAP);
             };
@@ -315,7 +336,7 @@ const SORTERS = {
     name: (a, b) => a.item.name.localeCompare(b.item.name, "zh"),
 };
 
-class QuickFindIndex {
+class FilesDiyIndex {
     constructor(plugin) {
         this.plugin = plugin;
         this.items = [];
@@ -325,7 +346,8 @@ class QuickFindIndex {
     }
 
     get app() { return this.plugin.app; }
-    get root() { return (this.plugin.settings.rootFolder || "").replace(/^\/+|\/+$/g, ""); }
+    /* 白名单目录（相对库根，已去掉首尾斜杠）。空数组 = 管全库。 */
+    get roots() { return normalizeWhitelist(this.plugin.settings.whitelist); }
 
     markDirty() {
         this.needsRebuild = true;
@@ -334,13 +356,14 @@ class QuickFindIndex {
 
     build() {
         const app = this.app;
-        const root = this.root;
+        const roots = this.roots;
         const files = app.vault.getMarkdownFiles();
         const items = [];
-        const prefix = root ? root + "/" : "";
+        /* 多白名单：命中任意一个目录即可。rel 一律用「相对库根的完整路径」，
+         * 这样几个白名单目录天然共存，新建/打开也直接拿真实路径，不用再拼前缀。 */
         for (const file of files) {
-            if (prefix && file.path.indexOf(prefix) !== 0) continue;
-            const rel = prefix ? file.path.slice(prefix.length) : file.path;
+            if (!pathInWhitelist(file.path, roots)) continue;
+            const rel = file.path;
             const fm = (app.metadataCache.getFileCache(file) || {}).frontmatter || {};
             const name = file.basename;
             const { py, index } = buildPy(name);
@@ -654,6 +677,18 @@ class QuickFindIndex {
         };
         root.children = root.children.map((c) => (c.type === "folder" ? flatten(c) : c));
 
+        /* 只有一个白名单目录时，不把这一层容器显示出来：白名单只是「索引边界」，
+         * 面板里应该直接看到分类，和以前的「搜索范围」体验一致。多个白名单才保留
+         * 各自的目录名作为区分。注意 relPath 仍是含前缀的真实路径，不影响打开/新建。 */
+        const roots = this.roots;
+        if (roots.length === 1 && root.children.length === 1) {
+            const only = root.children[0];
+            if (only.type === "folder" && only.relPath === roots[0]) {
+                for (const c of only.children) c.parent = root;
+                root.children = only.children;
+            }
+        }
+
         // 深度重算 + 笔记总数（压平后原来的深度的都变了）
         const fix = (node, depth) => {
             node.depth = depth;
@@ -685,7 +720,7 @@ class QuickFindIndex {
  * 弹窗版：宽面板，搜索优先（结果带目录/标签等更多信息）。
  * 两者共用 FinderPanel，只是 compact 标志与宿主不同。 */
 
-const VIEW_TYPE = "xyblue135-quick-find-view";
+const VIEW_TYPE = "xyblue135-files-diy-view";
 
 /* 层级缩进：每层 14px，第一层左边留 6px。
  * 缩进不再写进 padding-left，而是由行首一根固定宽度的「竖线栏」(.qf-rails) 撑出来 ——
@@ -738,10 +773,9 @@ class FinderPanel {
         this.input.addEventListener("input", () => this.onInput());
         this.input.addEventListener("keydown", (e) => this.onKey(e));
 
-        const tools = head.createDiv({ cls: "qf-tools" });
-        /* 新建笔记：位置按「当前选中」推断 —— 选中的是笔记就建在它旁边，
-         * 选中的是目录就建在该目录下，什么都没选就落在搜索范围根上。 */
-        this.iconBtn(tools, "file-plus", "新建笔记（在当前选中的目录下）", () => this.openNewBar());
+        const tools = (this.toolsEl = head.createDiv({ cls: "qf-tools" }));
+        /* 新建笔记不再放顶部按钮：入口统一到目录行/笔记行的右键菜单，
+         * 这样「建在哪个目录下」由你点的那个节点决定，不用先猜当前选中。 */
         this.iconBtn(tools, "chevrons-down", "全部展开", () => this.expandAll(true));
         this.iconBtn(tools, "chevrons-up", "全部折叠", () => this.expandAll(false));
 
@@ -796,7 +830,8 @@ class FinderPanel {
         const row = this.rows[this.active];
         if (row && row.kind === "folder") return row.node.relPath || "";
         if (row && row.kind === "note") return row.node.item.dirRel || "";
-        return "";
+        /* 什么都没选：落在第一个白名单目录下（绝不要落到库根，自治系统之外） */
+        return this.index.roots[0] || "";
     }
 
     buildNewBar() {
@@ -826,11 +861,17 @@ class FinderPanel {
     openNewBar(folder) {
         if (!this.newbarEl) return;
         const f = folder == null ? this.newNoteFolder() : folder;
-        /* 根上显示的必须是「00_docs」而不是「搜索范围根」：面板太窄，
-         * 三个字的提示会把路径整个吃掉，反而不如直接给范围末段。 */
-        const rootName = String(this.settings.rootFolder || "").split("/").filter(Boolean).pop() || "库根";
+        /* 显示时剥掉白名单前缀：面板太窄，`00-files-diy-…/0_代码` 会把输入框挤没，
+         * 只留「相对白名单根」的那一段（多层用 " / " 连起来）。真实路径仍在 title 里。 */
+        const rootName = String(this.index.roots[0] || "库根").split("/").filter(Boolean).pop() || "库根";
+        const stripRoot = (p) => {
+            const pre = this.index.roots.find((r) => p === r || p.indexOf(r + "/") === 0);
+            if (!pre) return p || rootName;
+            const rest = p === pre ? "" : p.slice(pre.length + 1);
+            return rest ? rest.split("/").join(" / ") : rootName;
+        };
         this.newbarEl.removeClass("is-hidden");
-        this.newbarDir.setText((f || rootName) + " /");
+        this.newbarDir.setText(stripRoot(f) + " /");
         this.newbarDir.title = "将创建：" + newNotePath(f, "笔记名");
         this.newbarInput.value = "";
         if (this.newbarInput.focus) this.newbarInput.focus();
@@ -866,6 +907,10 @@ class FinderPanel {
         try {
             const dir = path.slice(0, path.lastIndexOf("/"));
             if (dir) await this.ensureFolder(dir);
+            /* 每篇自带附件仓：同名目录下建一个空的 fu_jian/。
+             * 配合 Obsidian 原生附件目录 ./fu_jian，粘贴时就地落位，不依赖任何附件插件；
+             * 粘贴图片/附件时目录已经是现成的。 */
+            await this.ensureFolder(dir ? dir + "/fu_jian" : "fu_jian");
             const file = await vault.create(path, newNoteContent(name, new Date()));
             this.closeNewBar();
             this.index.markDirty();
@@ -1044,7 +1089,7 @@ class FinderPanel {
         if (!this.rows.length) {
             this.body.createDiv({
                 cls: "qf-empty",
-                text: "搜索范围里没有笔记。检查设置里的「搜索范围」：" + (this.settings.rootFolder || "(库根)"),
+                text: "白名单目录里没有笔记。检查设置里的「白名单目录」：" + (this.index.roots.join(" / ") || "(未设置，接管全库)"),
             });
             return;
         }
@@ -1220,7 +1265,23 @@ class FinderPanel {
             this.openNewBar(node.relPath);
         });
         row.addEventListener("click", () => this.toggleFolder(node));
+        /* 右键功能卡：新建笔记的主入口。文件夹和笔记都能右键，位置就是点的那个节点。 */
+        row.addEventListener("contextmenu", (e) => this.folderMenu(e, node));
         return row;
+    }
+
+    /* 目录行右键：只放跟「这个目录」有关的动作 */
+    folderMenu(e, node) {
+        e.preventDefault();
+        const rel = node.relPath || "";
+        const menu = new obsidian_1.Menu();
+        menu.addItem((i) => i.setTitle("新建笔记").setIcon("file-plus")
+            .onClick(() => this.openNewBar(rel)));
+        menu.addItem((i) => i.setTitle("展开 / 折叠").setIcon("chevrons-up-down")
+            .onClick(() => this.toggleFolder(node)));
+        menu.addItem((i) => i.setTitle("复制路径").setIcon("copy")
+            .onClick(() => { try { navigator.clipboard.writeText(rel); } catch (err) { } }));
+        menu.showAtMouseEvent(e);
     }
 
     /* 收口行：目录组末尾的一条细线，从该目录的箭头中线往右拉到面板边缘，
@@ -1502,7 +1563,7 @@ class FinderPanel {
 
 /* ---------------- 左侧栏视图 ---------------- */
 
-class QuickFindView extends obsidian_1.ItemView {
+class FilesDiyView extends obsidian_1.ItemView {
     constructor(leaf, plugin) {
         super(leaf);
         this.plugin = plugin;
@@ -1510,7 +1571,7 @@ class QuickFindView extends obsidian_1.ItemView {
     }
 
     getViewType() { return VIEW_TYPE; }
-    getDisplayText() { return "快速查找"; }
+    getDisplayText() { return "files-diy"; }
     getIcon() { return "folder-tree"; }
 
     async onOpen() {
@@ -1540,7 +1601,7 @@ class QuickFindView extends obsidian_1.ItemView {
 
 /* ---------------- 弹窗（保留：命令面板里快速搜一次就关） ---------------- */
 
-class QuickFindModal extends obsidian_1.Modal {
+class FilesDiyModal extends obsidian_1.Modal {
     constructor(app, plugin) {
         super(app);
         this.plugin = plugin;
@@ -1574,7 +1635,7 @@ class QuickFindModal extends obsidian_1.Modal {
 
 /* ---------------- 设置 ---------------- */
 
-class QuickFindSettingTab extends obsidian_1.PluginSettingTab {
+class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
     constructor(app, plugin) {
         super(app, plugin);
         this.plugin = plugin;
@@ -1583,21 +1644,23 @@ class QuickFindSettingTab extends obsidian_1.PluginSettingTab {
     display() {
         const { containerEl } = this;
         containerEl.empty();
-        containerEl.createEl("h3", { text: "快速查找" });
+        containerEl.createEl("h3", { text: "files-diy" });
 
         new obsidian_1.Setting(containerEl)
-            .setName("搜索范围")
-            .setDesc("只索引这个目录下的笔记（相对库根）。留空表示整个库。")
-            .addText((t) => t
-                .setPlaceholder("my_blog/00_docs")
-                .setValue(this.plugin.settings.rootFolder)
-                .onChange(async (v) => {
-                    this.plugin.settings.rootFolder = v.trim().replace(/^\/+|\/+$/g, "");
-                    await this.plugin.saveSettings();
-                    this.plugin.index.markDirty();
-                    this.plugin.index.ensure();
-                    this.plugin.refreshViews();
-                }));
+            .setName("白名单目录（自治范围）")
+            .setDesc("只有「库根下的这些目录」会被索引和展示，每行一个（相对库根）。其他文件夹、库根散文件一概不看。建议只留一个自建的系统目录。")
+            .addTextArea((t) => {
+                t.setPlaceholder(DEFAULT_WHITELIST[0])
+                    .setValue((this.plugin.settings.whitelist || []).join("\n"))
+                    .onChange(async (v) => {
+                        this.plugin.settings.whitelist = normalizeWhitelist(v);
+                        await this.plugin.saveSettings();
+                        this.plugin.index.markDirty();
+                        this.plugin.index.ensure();
+                        this.plugin.refreshViews();
+                    });
+                t.inputEl.rows = 3;
+            });
 
         new obsidian_1.Setting(containerEl)
             .setName("启动时打开左侧面板")
@@ -1740,26 +1803,26 @@ class QuickFindSettingTab extends obsidian_1.PluginSettingTab {
 
 /* ---------------- 插件入口 ---------------- */
 
-class QuickFindPlugin extends obsidian_1.Plugin {
+class FilesDiyPlugin extends obsidian_1.Plugin {
     async onload() {
         await this.loadSettings();
-        this.index = new QuickFindIndex(this);
+        this.index = new FilesDiyIndex(this);
         this._refreshTimer = 0;
 
-        this.registerView(VIEW_TYPE, (leaf) => new QuickFindView(leaf, this));
+        this.registerView(VIEW_TYPE, (leaf) => new FilesDiyView(leaf, this));
 
         // 拼音表预热（不阻塞启动）
         ensurePinyin(this.app, this.manifest.dir);
 
         this.addCommand({
             id: "open-panel",
-            name: "打开快速查找面板（左侧栏）",
+            name: "打开 files-diy 面板（左侧栏）",
             callback: () => this.activateView(true),
         });
         this.addCommand({
             id: "open",
-            name: "快速查找（弹窗）",
-            callback: () => new QuickFindModal(this.app, this).open(),
+            name: "files-diy（弹窗）",
+            callback: () => new FilesDiyModal(this.app, this).open(),
         });
         this.addCommand({
             id: "rebuild",
@@ -1779,7 +1842,7 @@ class QuickFindPlugin extends obsidian_1.Plugin {
 
         // 侧栏图标：默认关（用户明确不要，只留左侧面板 tab）
         if (this.settings.ribbonIcon) {
-            const ribbonEl = this.addRibbonIcon("folder-tree", "快速查找面板", () => this.activateView(true));
+            const ribbonEl = this.addRibbonIcon("folder-tree", "files-diy 面板", () => this.activateView(true));
             ribbonEl.addClass("xyblue135-ribbon", "xyblue135-ai");
         }
 
@@ -1794,12 +1857,12 @@ class QuickFindPlugin extends obsidian_1.Plugin {
         this.registerEvent(this.app.vault.on("modify", dirty));
         this.registerEvent(this.app.metadataCache.on("changed", dirty));
 
-        this.addSettingTab(new QuickFindSettingTab(this.app, this));
+        this.addSettingTab(new FilesDiySettingTab(this.app, this));
 
         this.app.workspace.onLayoutReady(() => {
             if (!this.settings.autoOpenPanel) return;
             if (this.app.workspace.getLeavesOfType(VIEW_TYPE).length) return;   // 布局里已有，Obsidian 自己恢复
-            Promise.resolve(this.activateView(true)).catch((e) => console.warn("[quick-find] 打开面板失败", e));
+            Promise.resolve(this.activateView(true)).catch((e) => console.warn("[files-diy] 打开面板失败", e));
         });
     }
 
@@ -1853,7 +1916,15 @@ class QuickFindPlugin extends obsidian_1.Plugin {
     }
 
     async loadSettings() {
-        this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+        const loaded = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+        /* 旧版只有一个「搜索范围」rootFolder，现在换成白名单数组。
+         * 迁移一次：老值非空就当成唯一白名单项；老值是死的 my_blog/00_docs 就丢掉用默认。 */
+        if (!Array.isArray(loaded.whitelist) || !loaded.whitelist.length) {
+            const legacy = String(loaded.rootFolder || "").trim().replace(/^\/+|\/+$/g, "");
+            loaded.whitelist = legacy && legacy !== "my_blog/00_docs" ? [legacy] : DEFAULT_WHITELIST.slice();
+        }
+        delete loaded.rootFolder;
+        this.settings = loaded;
     }
 
     async saveSettings() {
@@ -1861,10 +1932,10 @@ class QuickFindPlugin extends obsidian_1.Plugin {
     }
 }
 
-module.exports = QuickFindPlugin;
+module.exports = FilesDiyPlugin;
 /* 供离线测试与预览脚本复用（Obsidian 只用上面的类，不看这些） */
 module.exports.FinderPanel = FinderPanel;
-module.exports.QuickFindIndex = QuickFindIndex;
+module.exports.FilesDiyIndex = FilesDiyIndex;
 module.exports.normalizeFreshness = normalizeFreshness;
 module.exports.FRESH_LABEL = FRESH_LABEL;
 module.exports.PRESETS = PRESETS;
@@ -1875,3 +1946,7 @@ module.exports.stamp17 = stamp17;
 module.exports.sanitizeNoteName = sanitizeNoteName;
 module.exports.newNotePath = newNotePath;
 module.exports.newNoteContent = newNoteContent;
+/* 白名单（自治范围）纯函数 */
+module.exports.normalizeWhitelist = normalizeWhitelist;
+module.exports.pathInWhitelist = pathInWhitelist;
+module.exports.DEFAULT_WHITELIST = DEFAULT_WHITELIST;

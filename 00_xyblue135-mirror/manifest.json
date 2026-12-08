@@ -1,9 +1,0 @@
-{
-  "id": "00_xyblue135-mirror",
-  "name": "xyblue135 私人 · 附件镜像",
-  "version": "2.2.0",
-  "minAppVersion": "1.5.0",
-  "description": "【xyblue135 私人插件】附件放「笔记所在目录/fu_jian」，跟着笔记走，改名/移动不留孤儿目录；实时引用计数保护删除，附件进系统回收站；含「检查同名笔记（附件归属）」命令。",
-  "author": "xyblue135",
-  "isDesktopOnly": false
-}

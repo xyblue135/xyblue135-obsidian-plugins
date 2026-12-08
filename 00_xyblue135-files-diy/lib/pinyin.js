@@ -1,7 +1,7 @@
 /* 拼音首字母表 —— pypinyin 数据生成，共 3761 字（GB2312 一级字库 + 库内实际用字）。
  * 用法：window.QUICK_FIND_PINYIN[大写字母].indexOf(ch) >= 0 即该字首字母为该字母。
  * 生僻字不在此表中，搜索时退回按原字匹配。
- * 由 quick-find 插件用 <script> 标签异步加载（与 docs-nav 加载 echarts 同法）。 */
+ * 由 files-diy 插件用 <script> 标签异步加载（与 docs-nav 加载 echarts 同法）。 */
 (function (root) {
 "use strict";
 root.QUICK_FIND_PINYIN = {

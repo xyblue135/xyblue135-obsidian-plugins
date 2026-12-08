@@ -146,8 +146,17 @@ function makeEl() {
 }
 
 class Menu {
-    constructor() { this.items = []; }
-    addItem(cb) { const item = { setTitle() { return item; }, setIcon() { return item; }, onClick(fn) { item._fn = fn; return item; } }; this.items.push(item); if (cb) cb(item); return this; }
+    constructor() { this.items = []; Menu.last = this; }
+    addItem(cb) {
+        const item = {
+            setTitle(t) { item._title = t; return item; },
+            setIcon() { return item; },
+            onClick(fn) { item._fn = fn; return item; },
+        };
+        this.items.push(item);
+        if (cb) cb(item);
+        return this;
+    }
     showAtMouseEvent() { }
     showAtPosition() { }
 }
@@ -179,7 +188,7 @@ class Modal {
 class Plugin {
     constructor(app, manifest) {
         this.app = app;
-        this.manifest = manifest || { dir: "plugins/00_xyblue135-quick-find" };
+        this.manifest = manifest || { dir: "plugins/00_xyblue135-files-diy" };
         this._data = {};
         this._views = {};
     }
