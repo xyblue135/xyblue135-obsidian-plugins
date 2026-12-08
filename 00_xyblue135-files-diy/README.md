@@ -362,3 +362,14 @@ frontmatter 变化后约 1 秒自动刷新。仍不刷新就重建索引：命�
 - 反向校验：`done + unopen` 的 8 篇、`undone + open` 的 2 篇仍在，说明两个维度没被合并
 
 改搜索或树的逻辑后跑它，比手工点面板可靠。
+
+另有一个**用真实 `data.json` 加载**的冒烟（12 项，约 1s）：
+
+`node test/smoke-real-vault.js`
+
+它和上面那套的区别：上面用默认设置，它用你盘上那份 `data.json`（只有 14 个老键）。
+验的是「加了新设置项之后，老配置还能不能正常启动」——`onload` 不抛错、`whitelist` 保留原值、
+缺的 token 键补默认值、老键一个不丢，再用真库 766 篇把格式统计复算一遍，与
+`tools/verify-metadata.py`（pyyaml 口径）对账：`missing 0 / empty 126 / fail 0 / warn 25`。
+
+**升级插件后一定要跑它**：设置项增删最容易在「老 data.json」这条路上炸，而炸了就是面板白屏。
