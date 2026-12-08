@@ -352,6 +352,18 @@ function toList(v) {
   return [];
 }
 
+// 2026-12-09 起 AI_title 从 YAML 列表改成「《A》《B》《C》」单字符串（书名号自然分隔），
+// 这里拆出每个书名号内容；同时兼容迁移残留的数组写法与不带书名号的裸字符串。
+function aiTitleList(v) {
+  const out = [];
+  for (const item of toList(v)) {
+    const m = [...item.matchAll(/《([^》]+)》/g)].map((x) => x[1].trim()).filter(Boolean);
+    if (m.length) out.push(...m);
+    else out.push(item);
+  }
+  return out;
+}
+
 function normalizeTags(fm) {
   const raw = [].concat(toList(fm && fm.AI_tags), toList(fm && fm.tags));
   const out = [];
@@ -713,7 +725,7 @@ class SearchIndex {
       mtime: (file.stat && file.stat.mtime) || 0,
       title: file.basename,
       tags: normalizeTags(fm),
-      aiTitles: toList(fm && fm.AI_title).slice(0, 5),
+      aiTitles: aiTitleList(fm && fm.AI_title).slice(0, 5),
       summaryShort: toStr(fm && fm.AI_summary_short).slice(0, 400),
       summaryLong: toStr(fm && fm.AI_summary_long).slice(0, 1200),
       maxDepth: Math.max(0, Math.round(Number(fm && fm.AI_technical_depth) || 0)),

@@ -225,6 +225,17 @@ function toArr(v) {
     if (typeof v === "string" && v.trim()) return [v.trim()];
     return [];
 }
+// 2026-12-09 起 AI_title 从 YAML 列表改成「《A》《B》《C》」单字符串（书名号自然分隔），
+// 拆出每个书名号内容；兼容迁移残留的数组写法与不带书名号的裸字符串。
+function titleArr(v) {
+    const out = [];
+    for (const item of toArr(v)) {
+        const m = [...item.matchAll(/《([^》]+)》/g)].map((x) => x[1].trim()).filter(Boolean);
+        if (m.length) out.push(...m);
+        else out.push(item);
+    }
+    return out;
+}
 function buildData(app, settings, linkage) {
     const root = settings.rootFolder.replace(/[\\/]+$/, "");
     const rootFolder = app.vault.getAbstractFileByPath(root);
@@ -244,7 +255,7 @@ function buildData(app, settings, linkage) {
                     const cache = app.metadataCache.getFileCache(child);
                     const fm = cache && cache.frontmatter ? cache.frontmatter : {};
                     const tags = toArr(fm["AI_tags"]).slice(0, 6);
-                    const titles = toArr(fm["AI_title"]);
+                    const titles = titleArr(fm["AI_title"]);
                     parentNode.notes.push({
                         n: child.basename,
                         p: child.path,

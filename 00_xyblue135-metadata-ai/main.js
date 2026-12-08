@@ -480,7 +480,7 @@ A: <答案>
 
 const DEFAULT_AI_TITLE_HARNESS = `语言：中文。
 用途：基于本笔记正文生成 {{maxItems}} 个参考性文章标题，供用户挑选，并便于后续 RAG 检索。
-形式：只输出纯文本标题列表，每行一个标题，不要序号、Markdown 列表符号、代码块、标题或额外解释。
+形式：只输出一行纯文本，把每个标题用书名号《》包裹后相邻拼接（如《标题一》《标题二》《标题三》），中间不要换行、逗号、顿号或任何分隔符，不要序号、Markdown 列表符号、代码块或额外解释。
 要求：标题要准确反映正文主题与关键信息，风格多样（可包含直述式、设问式、数字式等），彼此区分明显；不要编造正文没有的内容。`;
 
 const DEFAULT_FRESHNESS_HARNESS = `语言：中文。
@@ -558,11 +558,12 @@ const FORMAT_CHECK_KINDS = [...METADATA_KINDS, "status", "visibility", "updated"
 // 3) 以 # 开头的行是注释，方便把「校验目标 / 期望格式」写在规则里对照提示词。
 // 4) 正则完全由用户在设置页维护，与 Harness（提示词）是两套独立配置。
 // 校验目标由代码固定，并会写进设置页各模块的说明里：
-//   ai_title / tags            → 数组每项占一行拼接（不 trim、不加 "- " 前缀）
+//   ai_title                 → 字段原始字符串（单行，《A》《B》《C》相邻拼接）
+//   tags                     → 数组每项占一行拼接（不 trim、不加 "- " 前缀）
 //   summary_short/long/take/qa → 字段原始字符串（多行块标量含换行）
 //   technical_depth            → 字段值的字符串形式
 const FORMAT_CHECK_TARGETS = {
-  ai_title: "AI_title 数组的每一项占一行拼接（不加 \"- \" 前缀、不额外 trim）",
+  ai_title: "AI_title 的原始字符串（单行，《A》《B》《C》相邻拼接，书名号做分隔）",
   tags: "AI_tags 数组的每一项占一行拼接（不加 \"- \" 前缀、不额外 trim）",
   summary_short: "AI_summary_short 的原始字符串",
   summary_long: "AI_summary_long 的原始字符串",
@@ -598,12 +599,12 @@ const DEFAULT_FORMAT_CHECKS = {
   ai_title: {
     enabled: true,
     rules: [
-      "# 校验目标：AI_title 数组每一项占一行拼接",
-      // 1.1：行数与 DEFAULT_AI_TITLE_HARNESS 的 {{maxItems}}（默认 aiTitleMaxItems=5）对齐。
-      // 只校验「行数与空行」，不再强制《》包裹、也不再禁止列表符号：
-      // 那两条容易与用户自己的标题提示词/示例（如「- 《标题一》」）冲突，造成系统性误报。
-      "# 与提示词 {{maxItems}}（默认 5 条）对齐：1~5 行，每行一个非空标题，不允许多余空行",
-      "/^[^\\n]+(?:\\n[^\\n]+){0,4}$/",
+      "# 校验目标：AI_title 原始字符串（单行，《A》《B》《C》相邻拼接）",
+      // 2026-12-09 起 AI_title 从 YAML 列表改成单字符串，书名号《》做自然分隔。
+      // 只校验「单行非空」，不强制《》包裹、不限制标题个数：
+      // 强绑定《》会与用户自己的标题提示词/示例冲突，造成系统性误报。
+      "# 单行非空，不含换行（多个标题直接相邻，不做数量上限）",
+      "/^[^\\n]+$/",
     ].join("\n"),
   },
   tags: {
@@ -771,7 +772,7 @@ const DEFAULT_TEMPLATE_TEXT = [
   "updated: {{timestamp}}",
   "token_count: 0",
   "AI_last_verified: ",
-  "AI_title: []",
+  "AI_title: ",
   "AI_tags: []",
   "AI_freshness: ",
   "AI_technical_depth: ",
@@ -2159,15 +2160,15 @@ module.exports = class AiMetadataPlugin extends Plugin {
   }
 
   // 校验目标：把字段值转成固定形式的文本，正则就作用在这个文本上。
-  // 数组字段（AI_title / AI_tags）每项占一行拼接，不加 "- " 前缀、不额外 trim，
-  // 这样「每行必须《》包裹」「共几行」都能用普通正则表达。
+  // 数组字段（AI_tags）每项占一行拼接，不加 "- " 前缀、不额外 trim。
+  // AI_title 2026-12-09 起是单字符串，直接取原始字符串（迁移残留的数组会被 String() 成单行，同样能校验）。
   // frontmatterOverride：供「二次验证」用磁盘原文解析出的 frontmatter，绕开可能尚未刷新的 metadataCache。
   getFormatCheckTarget(kind, file, frontmatterOverride = null) {
     const fm = frontmatterOverride || this.aiFrontmatter(file);
     const key = this.fieldKeyForKind(kind);
     if (!Object.prototype.hasOwnProperty.call(fm, key)) return { present: false, text: "" };
     const value = fm[key];
-    if (kind === "tags" || kind === "ai_title") {
+    if (kind === "tags") {
       const items = Array.isArray(value)
         ? value
         : (value === null || value === undefined || value === "" ? [] : [value]);
@@ -4179,23 +4180,29 @@ module.exports = class AiMetadataPlugin extends Plugin {
     return `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}${p3(d.getMilliseconds())}`;
   }
 
-  // AI_title 在 frontmatter 里必须是 YAML 列表，所以「把模型输出变成数组」这一步省不掉。
-  // 除此之外代码不做任何格式处理：不剥 YAML 根键、不剥 "- "、不剥代码围栏、不删空行、
-  // 不删序号、不去引号、不去行尾逗号、不做数量上限。
-  // 模型给什么，数组里就是什么；格式是否合格交给「格式校验」的正则去警告，不再由代码猜。
+  // 2026-12-09 起 AI_title 是单字符串（《A》《B》《C》相邻拼接），不再是 YAML 列表。
+  // 这里只做「把模型输出收敛成单行」这一步：
+  //   - JSON 数组 → 压平成单行（书名号原文保留，剥行首 "- " 列表符号）
+  //   - 多行文本 → 折叠成单行（去换行、剥 "- " 列表符号）
+  // 其余格式细节（是否《》包裹、有无多余文字）交给「格式校验」的正则去警告，代码不再猜。
   extractTitleValues(text) {
     const trimmed = String(text ?? "").trim();
     if (!trimmed) throw new Error("AI 返回了空 AI_title");
-    // 唯一的结构解包：模型若返回 JSON 数组，取数组本身（数组项就是内容，不做任何改动）
+    const fold = (arr) => arr
+      .map((s) => String(s ?? "").trim())
+      .filter(Boolean)
+      .map((s) => s.replace(/^-+\s*/, ""))
+      .join("");
+    // 结构解包：模型若返回 JSON 数组，压平成单行
     if (trimmed.startsWith("[")) {
       try {
         const value = JSON.parse(trimmed);
-        if (Array.isArray(value)) return value.map((item) => String(item ?? ""));
+        if (Array.isArray(value)) return fold(value);
       } catch (_) {
-        // 不是合法 JSON 数组，按行拆
+        // 不是合法 JSON 数组，按行折叠
       }
     }
-    return trimmed.split(/\r?\n/);
+    return fold(trimmed.split(/\r?\n/));
   }
 
   // 不做任何格式校验，只负责「取得一个可写入的值」，且绝不返回 undefined。
@@ -4870,7 +4877,7 @@ module.exports = class AiMetadataPlugin extends Plugin {
   }
 
   // 把 frontmatter 里的值整理成单元格文本。
-  // 数组（AI_title / AI_tags）逐项换行；AI_qa 本身是多行块标量，原样保留换行。
+  // 数组（AI_tags）逐项换行；AI_title 是单字符串原样输出；AI_qa 本身是多行块标量，原样保留换行。
   csvCellValue(value) {
     if (value === null || value === undefined) return "";
     if (Array.isArray(value)) {
@@ -6030,7 +6037,7 @@ class AiMetadataSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("导出元数据 CSV（zip 包）")
-      .setDesc("把白名单目录下已被识别过的 Markdown（10 个字段里至少有一个有内容）导出为压缩包 ai-metadata-notes.zip（保存在仓库根目录），包内是 ai-metadata-notes.csv；完全没有 AI 元数据的笔记不导出。第一列 title 是笔记标题（文件名去扩展名），按标题排序；之后一列一个字段，顺序为 AI_title、AI_tags、AI_summary_short、AI_summary_long、AI_technical_depth、AI_take、AI_qa、AI_freshness、AI_freshness_note、AI_last_verified；未生成的字段留空。数组字段（AI_title / AI_tags）与多行字段（AI_qa）在单元格内保留换行，CSV 带 UTF-8 BOM 以便 Excel 正确显示中文。注意：第一列只有标题，同名笔记在 CSV 中无法区分，导出后的提示会列出重名情况。")
+      .setDesc("把白名单目录下已被识别过的 Markdown（10 个字段里至少有一个有内容）导出为压缩包 ai-metadata-notes.zip（保存在仓库根目录），包内是 ai-metadata-notes.csv；完全没有 AI 元数据的笔记不导出。第一列 title 是笔记标题（文件名去扩展名），按标题排序；之后一列一个字段，顺序为 AI_title、AI_tags、AI_summary_short、AI_summary_long、AI_technical_depth、AI_take、AI_qa、AI_freshness、AI_freshness_note、AI_last_verified；未生成的字段留空。数组字段（AI_tags）与多行字段（AI_qa）在单元格内保留换行，AI_title 是单行字符串，CSV 带 UTF-8 BOM 以便 Excel 正确显示中文。注意：第一列只有标题，同名笔记在 CSV 中无法区分，导出后的提示会列出重名情况。")
       .addButton((button) => button.setButtonText("导出 zip").onClick(async () => {
         button.setDisabled(true).setButtonText("导出中…");
         try {

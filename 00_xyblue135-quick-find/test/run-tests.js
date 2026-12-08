@@ -818,10 +818,11 @@ function ok(name, cond, detail) {
             detText.indexOf("#") >= 0 && /\d{4}-\d{2}-\d{2}/.test(detText),
             detText.slice(0, 70));
 
-        // AI_title 是 YAML 列表：只把主标题放第二行，别名留给搜索与悬停
+        // AI_title 2026-12-09 起是《A》《B》《C》单字符串：title 取第一个书名号内容（纯文本，书名号已剥离），
+        // 别名留给搜索与悬停。
         const multi = index.items.find((i) => i.titles.length > 1);
-        ok("AI_title 列表拆成 title(主) + titles(全)",
-            !!multi && multi.title === multi.titles[0] && multi.title.indexOf("《") >= 0,
+        ok("AI_title 拆成 title(主) + titles(全)，书名号剥离为纯文本",
+            !!multi && multi.title === multi.titles[0] && multi.title.length > 0 && multi.title.indexOf("《") < 0,
             multi ? multi.title + " / 共 " + multi.titles.length + " 个" : "无多标题样本");
         ok("搜索仍能命中别名（titleLower 保留全部标题）",
             !!multi && index.search(multi.titles[1]).some((r) => r.item.path === multi.path),

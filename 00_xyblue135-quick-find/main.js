@@ -279,6 +279,24 @@ function newNoteContent(name, now) {
 /* 元数据缺项（原 undone-workbench 的「完成清单」核心）：只查四件最影响检索的事 */
 const META_FIELDS = ["AI_title", "AI_tags", "AI_technical_depth", "AI_summary_short"];
 
+/* AI_title 值 → 标题列表。
+ * 2026-12-09 起 AI_title 从 YAML 列表改成「《A》《B》《C》」单字符串（书名号做自然分隔，
+ * 不再用数组，避免空数组在 Obsidian Properties 显示空白、List 编辑体验差等兼容性问题）。
+ * 这里统一拆解，同时兼容迁移残留的数组写法与不带书名号的裸字符串。 */
+function titleItems(v) {
+    if (Array.isArray(v)) return v.map((s) => String(s == null ? "" : s).trim()).filter(Boolean);
+    const s = String(v == null ? "" : v).trim();
+    if (!s) return [];
+    const m = [];
+    const re = /《([^》]+)》/g;
+    let x;
+    while ((x = re.exec(s)) !== null) {
+        const t = x[1].trim();
+        if (t) m.push(t);
+    }
+    return m.length ? m : [s];
+}
+
 function missingMeta(item) {
     return META_FIELDS.filter((k) => {
         if (k === "AI_title") return !(item.titles && item.titles.length);
@@ -326,12 +344,9 @@ class QuickFindIndex {
             const fm = (app.metadataCache.getFileCache(file) || {}).frontmatter || {};
             const name = file.basename;
             const { py, index } = buildPy(name);
-            /* AI_title 在库里是 YAML 列表（2~3 个候选标题），metadataCache 给的是数组。
-             * 以前直接 String(array) 会拼成「《a》,《b》,《c》」一整串，塞到窄面板里全是别名。
-             * 现在拆开：title = 主标题（第一个），titles 全留着给搜索和悬停用。 */
-            const titles = (Array.isArray(fm.AI_title) ? fm.AI_title : [fm.AI_title])
-                .map((t) => String(t == null ? "" : t).trim())
-                .filter(Boolean);
+            /* AI_title 2026-12-09 起是「《A》《B》《C》」单字符串（书名号自然分隔），
+             * titleItems 拆出每个书名号内容；title = 主标题（第一个），titles 全留着给搜索和悬停用。 */
+            const titles = titleItems(fm.AI_title);
             const title = titles[0] || "";
             const tags = Array.isArray(fm.AI_tags) ? fm.AI_tags.map(String) : (fm.tags ? String(fm.tags).split(/[,\s]+/).filter(Boolean) : []);
             const status = String(fm.status || "").replace(/^[🟢🔴🟡⚪]\s*/u, "").trim().toLowerCase();
