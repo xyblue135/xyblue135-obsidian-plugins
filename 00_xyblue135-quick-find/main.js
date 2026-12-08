@@ -614,8 +614,6 @@ class FinderPanel {
         this.chips = [];
         this.expanded = null;
         this.filter = null;              // 当前筛选（null = 没筛，整棵树）
-        this.filterQuery = "";           // 上次筛选用的条件，变了就重置折叠状态
-        this.filterCollapsed = new Set(); // 筛选态下用户手动折叠的目录
         this.destroyed = false;
         this._saveTimer = 0;
         this.onEscape = null;
@@ -802,14 +800,9 @@ class FinderPanel {
     expandAll(open) {
         const keep = this.rows[this.active] ? this.rows[this.active].node : null;
         if (this.filter) {
-            /* 筛选态：只处理「命中的目录」，别把整棵树的展开状态一起改了 */
-            if (open) {
-                this.filter.open = new Set(this.filter.counts.keys());
-                this.filterCollapsed.clear();
-            } else {
-                this.filter.open = new Set();
-                this.filterCollapsed = new Set(this.filter.counts.keys());
-            }
+            /* 筛选态：只处理「命中的目录」，别把整棵树的展开状态一起改了。
+             * 筛选默认全折叠，所以这里只有「全部展开」有意义。 */
+            this.filter.open = open ? new Set(this.filter.counts.keys()) : new Set();
             this.renderTree();
             if (keep) this.revealNode(keep);
             return;
@@ -840,10 +833,7 @@ class FinderPanel {
         const tree = this.index.tree();
         this.initExpanded(tree);
 
-        if (q !== this.filterQuery) {
-            this.filterQuery = q;
-            this.filterCollapsed = new Set();     // 换了条件就重新按默认展开
-        }
+        /* 展开集合由 buildFilter 自己按「条件是否变了」决定，这里不再额外记账 */
         this.filter = q ? this.buildFilter(q) : null;
 
         this.body.empty();
@@ -891,27 +881,20 @@ class FinderPanel {
                 counts.set(acc, (counts.get(acc) || 0) + 1);
             }
         }
-        /* 默认展开：命中少就全摊开（能直接看到每篇），
-         * 命中多就只展开顶层（先给出「哪些分类有货」的鸟瞰，剩下的自己点）。
-         * 同一个条件下重绘（点目录、改开关）要沿用上次的展开集合，否则点一下就被重置。 */
+        /* 默认全折叠：筛选只负责回答「哪些目录里有货」，展开哪一支由用户自己点。
+         * 同一个条件下重绘（点目录、改开关）沿用上次的展开集合，否则点一下就被重置。 */
         let open;
         if (this.filter && this.filter.q === q) {
             open = new Set(this.filter.open);
         } else {
             open = new Set();
-            if (items.length <= 80) {
-                for (const p of counts.keys()) open.add(p);
-            } else {
-                for (const p of counts.keys()) if (p.indexOf("/") < 0) open.add(p);
-            }
         }
-        return { q, total: items.length, matched, counts, open, vis: parsed.vis, sorter: SORTERS[parsed.sort] || null };
+        return { q, total: items.length, matched, counts, open, sorter: SORTERS[parsed.sort] || null };
     }
 
-    /* 筛选态下目录是否展开：默认集合 + 用户点击的覆盖 */
+    /* 筛选态下目录是否展开：只有一个来源 —— 这次筛选里用户点开过哪些目录 */
     isOpen(node) {
         if (!this.filter) return this.isExpanded(node.relPath);
-        if (this.filterCollapsed.has(node.relPath)) return false;
         return this.filter.open.has(node.relPath);
     }
 
@@ -925,10 +908,11 @@ class FinderPanel {
         }
         bar.removeClass("is-hidden");
         const f = this.filter;
-        bar.createSpan({
+        const txt = bar.createSpan({
             cls: "qf-hit-text",
             text: "筛选中 · 命中 " + f.total + " / " + this.index.items.length + " 篇",
         });
+        txt.title = "默认只列有货的目录，点目录行展开查看里面的笔记；顶部的展开按钮可一次全摊开";
         const clear = bar.createEl("button", { cls: "qf-hit-clear", text: "清空" });
         clear.title = "清空条件，回到完整目录树（Esc）";
         clear.addEventListener("click", (e) => {
@@ -1003,11 +987,10 @@ class FinderPanel {
                 dot.addClass("is-none");
             }
         }
-        /* 私密不再画标记：整行压到 30% 透明度（CSS 里 .qf-note.is-private）。
-         * 例外：条件里明写了 @unopen 时不压暗 —— 整屏结果全私密、全糊成三成没法读。 */
-        if (item.visibility === "unopen" && !(this.filter && this.filter.vis.indexOf("unopen") >= 0)) {
-            row.addClass("is-private");
-        }
+        /* 私密 = 整行压到 30% 透明度（CSS 里 .qf-note.is-private）。
+         * 行样式只由笔记自身的 frontmatter 决定，筛不筛选都一样：
+         * 按「私密」按钮前后是同一批行，样式不能因为条件变了就翻脸。 */
+        if (item.visibility === "unopen") row.addClass("is-private");
         if (item.status === "undone") row.addClass("is-undone");
         const name = row.createSpan({ cls: "qf-wname" });
         name.innerHTML = highlightName(item.name, charPos && charPos.length ? charPos : null);
@@ -1100,13 +1083,8 @@ class FinderPanel {
         if (this.filter) {
             /* 筛选态：折叠状态只活在这次筛选里，不写进 expandedDirs，
              * 免得筛一次就改掉用户平时的树形展开习惯。 */
-            if (this.isOpen(node)) {
-                this.filter.open.delete(node.relPath);
-                this.filterCollapsed.add(node.relPath);
-            } else {
-                this.filter.open.add(node.relPath);
-                this.filterCollapsed.delete(node.relPath);
-            }
+            if (this.isOpen(node)) this.filter.open.delete(node.relPath);
+            else this.filter.open.add(node.relPath);
             this.renderTree();
             this.revealNode(node);
             return;

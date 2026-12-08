@@ -299,6 +299,11 @@ function ok(name, cond, detail) {
     {
         panel.input.value = "fxdl";
         panel.render();
+        ok("筛选默认不展开层级（只给顶层目录，展开哪支自己点）",
+            !!panel.filter && panel.filter.open.size === 0 && panel.rows.length > 0 &&
+            panel.rows.every((r) => r.kind === "folder"),
+            panel.filter.open.size + " 个目录展开 / " + panel.rows.length + " 行");
+        panel.expandAll(true);
         const rows = panel.rows;
         const noteRowsF = rows.filter((r) => r.kind === "note");
         const folderRowsF = rows.filter((r) => r.kind === "folder");
@@ -342,22 +347,27 @@ function ok(name, cond, detail) {
         panel.input.value = "@undone @unopen";
         panel.render();
         const f = panel.filter;
-        const noteRowsC = panel.rows.filter((r) => r.kind === "note");        ok("@undone @unopen 组合筛出来仍是树",
+        ok("新的筛选条件重新从「全折叠」开始",
+            !!f && f.open.size === 0 && panel.rows.every((r) => r.kind === "folder"),
+            (f ? f.open.size : -1) + " 个目录展开");
+        panel.expandAll(true);
+        const noteRowsC = panel.rows.filter((r) => r.kind === "note");
+        ok("@undone @unopen 组合筛出来仍是树",
             panel.mode === "filter" && !!f && f.total > 0 && noteRowsC.length > 0,
             (f ? f.total : 0) + " 篇 / " + (panel.rows.length - noteRowsC.length) + " 个目录");
         ok("组合条件同时成立（每行都 undone + unopen）",
             noteRowsC.every((r) => r.node.item.status === "undone" && r.node.item.visibility === "unopen"),
             noteRowsC.length + " 篇");
 
-        // 明写 @unopen 时不压暗：整屏全私密、全糊成 30% 根本没法读
+        // 行样式只由 frontmatter 决定：点了「私密」按钮之后仍然压暗，不能一按就全亮
         panel.input.value = "@unopen";
         panel.render();
         panel.expandAll(true);
         const privFiltered = panel.rows.filter((r) => r.kind === "note");
-        ok("显式筛私密时不压暗",
+        ok("显式筛私密时仍然压到 30%（筛选按钮不改样式）",
             privFiltered.length === panel.filter.total && privFiltered.length > 0 &&
-            privFiltered.every((r) => !r.el.hasClass("is-private")),
-            privFiltered.length + " 行全亮");
+            privFiltered.every((r) => r.el.hasClass("is-private")),
+            privFiltered.length + " 行全部 is-private");
         panel.input.value = "@undone";
         panel.render();
         ok("普通条件下私密仍压到 30%",
@@ -367,16 +377,18 @@ function ok(name, cond, detail) {
         panel.input.value = "@undone @unopen";
         panel.render();
 
-        // 折叠 / 展开：只影响这一次筛选，不写进 expandedDirs
-        const folder = panel.rows.find((r) => r.kind === "folder" && (f.counts.get(r.node.relPath) || 0) > 0);
+        // 折叠 / 展开：默认全折叠，点一下就地展开；只影响这一次筛选，不写进 expandedDirs
+        panel.input.value = "@undone @unopen";
+        panel.render();
         const beforeCount = panel.rows.length;
+        const folder = panel.rows.find((r) => r.kind === "folder" && (panel.filter.counts.get(r.node.relPath) || 0) > 0);
         folder.el.dispatch("click");
-        ok("筛选态点目录能折叠", panel.rows.length < beforeCount, beforeCount + " -> " + panel.rows.length);
+        ok("筛选态点目录能就地展开", panel.rows.length > beforeCount, beforeCount + " -> " + panel.rows.length);
         ok("筛选态的折叠不污染 expandedDirs（平时习惯保持不变）",
             JSON.stringify(plugin.settings.expandedDirs || null) === before, "settings 未变");
         const again = panel.rows.find((r) => r.kind === "folder" && r.node === folder.node);
         again.el.dispatch("click");
-        ok("再点一次能展开回来", panel.rows.length === beforeCount, panel.rows.length + " 行");
+        ok("再点一次收起回来", panel.rows.length === beforeCount, panel.rows.length + " 行");
 
         // 状态条：命中数 + 一键清空
         ok("状态条显示命中数",
@@ -400,16 +412,18 @@ function ok(name, cond, detail) {
         panel.input.value = "";
         panel.render();
 
-        // 大结果集：只展开顶层，先给「哪些分类有货」的鸟瞰
+        // 大结果集：同样默认全折叠，只列有货的顶层目录
         panel.input.value = "@可用";
         panel.render();
         const openPaths = Array.from((panel.filter && panel.filter.open) || []);
-        ok("命中很多时只展开顶层（先看分类分布，别一次刷上千行）",
+        ok("命中很多时也不自动展开（650 篇也不刷屏）",
             !!panel.filter && panel.filter.total > 80 &&
-            openPaths.length > 0 && openPaths.every((p) => p.indexOf("/") < 0),
-            panel.filter.total + " 篇 / 展开 " + openPaths.length + " 个顶层目录");
-        ok("大结果集也能点到笔记（顶层展开后下一层可见）",
-            panel.rows.filter((r) => r.kind === "folder").length >= openPaths.length,
+            openPaths.length === 0 && panel.rows.every((r) => r.kind === "folder"),
+            panel.filter.total + " 篇 / 展开 " + openPaths.length + " 个目录 / " + panel.rows.length + " 行");
+        ok("剪枝后的顶层目录都带命中计数",
+            panel.rows.length > 0 &&
+            panel.rows.every((r) => r.kind === "folder" &&
+                r.el.children.some((c) => c.hasClass("qf-wcount") && c.hasClass("is-hit"))),
             panel.rows.length + " 行");
         panel.input.value = "";
         panel.render();
@@ -588,10 +602,15 @@ function ok(name, cond, detail) {
         // 点第一个 = 筛未完成
         panel.chips[0].el.dispatch("click");
         ok("点「未完成」填入 @undone", panel.input.value === "@undone", JSON.stringify(panel.input.value));
+        ok("点命令按钮后先只给顶层目录（不跳转到列表，也不自动展开）",
+            panel.mode === "filter" && panel.rows.length > 0 &&
+            panel.rows.every((r) => r.kind === "folder"),
+            panel.rows.length + " 行全是目录");
+        panel.expandAll(true);
         const undRows = panel.rows;
         const undNotes = undRows.filter((r) => r.kind === "note");
         const undFolders = undRows.filter((r) => r.kind === "folder");
-        ok("点命令按钮仍停在目录树，不跳转到列表",
+        ok("展开后看到的是目录树里的笔记（不是旧的结果行）",
             panel.mode === "filter" && undFolders.length > 0 && undNotes.length > 0,
             undNotes.length + " 篇 / " + undFolders.length + " 个目录");
         ok("树上只剩未完成（目录行按命中数保留）",
@@ -666,6 +685,7 @@ function ok(name, cond, detail) {
         // 筛选态下行同样吃这三个开关（筛选不是另一套渲染，只是树被剪了枝）
         panel.input.value = "@undone";
         panel.render();
+        panel.expandAll(true);
         const fRows2 = panel.rows.filter((r) => r.kind === "note");
         const fWithDetail = fRows2.filter((r) => r.node.item.title && r.node.item.title !== r.node.item.name);
         ok("筛选态的行同样是树行（不是旧的结果行）",
