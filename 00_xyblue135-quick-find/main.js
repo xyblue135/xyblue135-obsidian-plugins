@@ -14,7 +14,6 @@ const obsidian_1 = require("obsidian");
 
 const DEFAULT_SETTINGS = {
     rootFolder: "my_blog/00_docs",
-    maxResults: 60,
     pinyinEnabled: true,
     markUndone: true,
     autoOpenPanel: true,        // 启动时在左侧栏打开干净目录树
@@ -470,6 +469,8 @@ class QuickFindIndex {
         return best > 0 ? { score: best, charPos } : null;
     }
 
+    /* 一次给出全部命中：筛选要的是「这批文章散在哪些目录」，
+     * 截断会让目录计数失真（未完成 77 篇、可用 650 篇，任何固定上限都不对）。 */
     search(query) {
         this.ensure();
         const parsed = this.parseQuery(query);
@@ -509,7 +510,7 @@ class QuickFindIndex {
         const sorter = SORTERS[parsed.sort];
         if (sorter) results.sort(sorter);
         else results.sort((a, b) => (b.score - a.score) || (b.item.updated - a.item.updated));
-        return results.slice(0, this.plugin.settings.maxResults);
+        return results;
     }
 
     /* ---------------- 目录树（面板用） ----------------
@@ -612,6 +613,9 @@ class FinderPanel {
         this.rows = [];
         this.chips = [];
         this.expanded = null;
+        this.filter = null;              // 当前筛选（null = 没筛，整棵树）
+        this.filterQuery = "";           // 上次筛选用的条件，变了就重置折叠状态
+        this.filterCollapsed = new Set(); // 筛选态下用户手动折叠的目录
         this.destroyed = false;
         this._saveTimer = 0;
         this.onEscape = null;
@@ -634,8 +638,8 @@ class FinderPanel {
             cls: "qf-input",
             attr: {
                 placeholder: this.compact
-                    ? "拼音 / 标题 / @unopen / @过时"
-                    : "标题 / 拼音首字母(fxdl) / @undone / @unopen / @过时 / @深40 / @长 / /分类 / #标签",
+                    ? "筛选目录树：拼音 / @undone / /分类"
+                    : "筛选目录树：标题 / 拼音首字母(fxdl) / @undone / @unopen / @过时 / @深40 / @长 / /分类 / #标签",
                 spellcheck: "false",
                 autocomplete: "off",
             },
@@ -651,13 +655,17 @@ class FinderPanel {
         this.presetsEl = root.createDiv({ cls: "qf-presets" });
         this.renderPresets();
 
+        /* 筛选状态条：正在筛的时候才出现，告诉用户命中多少、可一键清空。
+         * 不写这个的话，筛选后目录树少了半边，很容易以为文件被删了。 */
+        this.hitbarEl = root.createDiv({ cls: "qf-hitbar is-hidden" });
+
         this.body = root.createDiv({ cls: "qf-body" });
 
         this.render();
 
         // 拼音表异步就绪后重绘一次（首帧可能还没加载完，搜索高亮会缺）
         Promise.resolve(ensurePinyin(this.app, this.plugin.manifest.dir)).then(() => {
-            if (!this.destroyed && this.mode === "search") this.render();
+            if (!this.destroyed && String((this.input && this.input.value) || "").trim()) this.render();
         });
     }
 
@@ -727,12 +735,13 @@ class FinderPanel {
 
     /* ---------- 渲染分派 ---------- */
 
+    /* 只有一种视图：目录树。条件不是「切到另一个页面去搜」，
+     * 而是「在树上把不符合的枝叶剪掉」——上层的分类位置必须还在，
+     * 否则就没法一眼看出「这批未完成集中在哪个目录」。 */
     render() {
         if (!this.input || this.destroyed) return;
         this.syncPresets();
-        const q = String(this.input.value || "").trim();
-        if (q) this.renderSearch(this.input.value);
-        else this.renderTree();
+        this.renderTree();
     }
 
     /* 文件增删改后刷新：保留当前选中的节点 */
@@ -743,10 +752,8 @@ class FinderPanel {
     }
 
     onInput() {
-        const q = String(this.input.value || "").trim();
         this.syncPresets();
-        if (q) this.renderSearch(this.input.value);
-        else this.renderTree();
+        this.renderTree();
     }
 
     /* ---------- 目录树 ---------- */
@@ -793,6 +800,20 @@ class FinderPanel {
     }
 
     expandAll(open) {
+        const keep = this.rows[this.active] ? this.rows[this.active].node : null;
+        if (this.filter) {
+            /* 筛选态：只处理「命中的目录」，别把整棵树的展开状态一起改了 */
+            if (open) {
+                this.filter.open = new Set(this.filter.counts.keys());
+                this.filterCollapsed.clear();
+            } else {
+                this.filter.open = new Set();
+                this.filterCollapsed = new Set(this.filter.counts.keys());
+            }
+            this.renderTree();
+            if (keep) this.revealNode(keep);
+            return;
+        }
         const tree = this.index.tree();
         if (!this.expanded) this.expanded = new Set();
         if (!open) {
@@ -808,18 +829,36 @@ class FinderPanel {
             walk(tree);
         }
         this.saveExpanded();
-        const keep = this.rows[this.active] ? this.rows[this.active].node : null;
         this.renderTree();
         if (keep) this.revealNode(keep);
     }
 
     renderTree() {
         if (!this.body || this.destroyed) return;
-        this.mode = "tree";
+        const q = String((this.input && this.input.value) || "").trim();
+        this.mode = q ? "filter" : "tree";
         const tree = this.index.tree();
         this.initExpanded(tree);
+
+        if (q !== this.filterQuery) {
+            this.filterQuery = q;
+            this.filterCollapsed = new Set();     // 换了条件就重新按默认展开
+        }
+        this.filter = q ? this.buildFilter(q) : null;
+
         this.body.empty();
         this.rows = [];
+        this.renderHitbar();
+
+        if (this.filter && !this.filter.total) {
+            this.body.createDiv({
+                cls: "qf-empty",
+                text: "没有匹配。路径还在，但树下已经没有笔记符合这组条件。换个条件或清空试试。",
+            });
+            return;
+        }
+
+        this.active = 0;
         this.renderChildren(tree, 0);
         if (!this.rows.length) {
             this.body.createDiv({
@@ -833,30 +872,124 @@ class FinderPanel {
         this.paint();
     }
 
+    /* ---------- 筛选：在树上剪枝，而不是把结果摊平成列表 ----------
+     * 做法：先照旧用 search() 算出命中的笔记，只保留「命中的笔记 + 它们的祖先目录」，
+     * 其余分支整段丢掉。这样目录层级还在，能看出「这批文章散在哪几个分类里」。
+     * 顺带统计每个目录命中多少篇，用来在目录行显示「命中/总数」。 */
+    buildFilter(q) {
+        const items = this.index.search(q);
+        const parsed = this.index.parseQuery(q);
+        const matched = new Map();               // item.path -> 搜索结果（带 charPos）
+        const counts = new Map();                // 目录 relPath -> 命中篇数
+        for (const r of items) {
+            matched.set(r.item.path, r);
+            if (!r.item.dirRel) continue;
+            const segs = r.item.dirRel.split("/");
+            let acc = "";
+            for (const s of segs) {
+                acc = acc ? acc + "/" + s : s;
+                counts.set(acc, (counts.get(acc) || 0) + 1);
+            }
+        }
+        /* 默认展开：命中少就全摊开（能直接看到每篇），
+         * 命中多就只展开顶层（先给出「哪些分类有货」的鸟瞰，剩下的自己点）。
+         * 同一个条件下重绘（点目录、改开关）要沿用上次的展开集合，否则点一下就被重置。 */
+        let open;
+        if (this.filter && this.filter.q === q) {
+            open = new Set(this.filter.open);
+        } else {
+            open = new Set();
+            if (items.length <= 80) {
+                for (const p of counts.keys()) open.add(p);
+            } else {
+                for (const p of counts.keys()) if (p.indexOf("/") < 0) open.add(p);
+            }
+        }
+        return { q, total: items.length, matched, counts, open, vis: parsed.vis, sorter: SORTERS[parsed.sort] || null };
+    }
+
+    /* 筛选态下目录是否展开：默认集合 + 用户点击的覆盖 */
+    isOpen(node) {
+        if (!this.filter) return this.isExpanded(node.relPath);
+        if (this.filterCollapsed.has(node.relPath)) return false;
+        return this.filter.open.has(node.relPath);
+    }
+
+    renderHitbar() {
+        const bar = this.hitbarEl;
+        if (!bar) return;
+        bar.empty();
+        if (!this.filter) {
+            bar.addClass("is-hidden");
+            return;
+        }
+        bar.removeClass("is-hidden");
+        const f = this.filter;
+        bar.createSpan({
+            cls: "qf-hit-text",
+            text: "筛选中 · 命中 " + f.total + " / " + this.index.items.length + " 篇",
+        });
+        const clear = bar.createEl("button", { cls: "qf-hit-clear", text: "清空" });
+        clear.title = "清空条件，回到完整目录树（Esc）";
+        clear.addEventListener("click", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            this.input.value = "";
+            this.onInput();
+            this.focus();
+        });
+    }
+
     renderChildren(node, depth) {
-        for (const child of node.children) {
+        const f = this.filter;
+        let kids = node.children;
+        if (f) {
+            kids = kids.filter((c) => (c.type === "folder" ? f.counts.has(c.relPath) : f.matched.has(c.item.path)));
+            if (f.sorter) kids = this.sortBySorter(kids, f.sorter);
+        }
+        for (const child of kids) {
             if (child.type === "folder") {
                 this.rows.push({ kind: "folder", node: child, el: this.folderRow(child, depth) });
-                if (this.isExpanded(child.relPath)) this.renderChildren(child, depth + 1);
+                if (this.isOpen(child)) this.renderChildren(child, depth + 1);
             } else {
-                this.rows.push({ kind: "note", node: child, el: this.noteRow(child, depth) });
+                const r = f ? f.matched.get(child.item.path) : null;
+                this.rows.push({ kind: "note", node: child, el: this.noteRow(child, depth, r && r.charPos), result: r || null });
             }
         }
     }
 
+    /* 用户在条件里写了 ~深度 / ~篇幅 / ~时间 / ~名称 时，同层笔记照那个排；
+     * 目录永远在笔记前面，跨目录的顺序不能乱（否则结构就没了）。 */
+    sortBySorter(kids, sorter) {
+        const wrap = new Map();
+        for (const c of kids) if (c.type === "note") wrap.set(c, { item: c.item });
+        return kids.slice().sort((a, b) => {
+            if (a.type !== b.type) return a.type === "folder" ? -1 : 1;
+            if (a.type === "folder") return 0;
+            return sorter(wrap.get(a), wrap.get(b));
+        });
+    }
+
     folderRow(node, depth) {
+        const f = this.filter;
         const row = this.body.createDiv({ cls: "qf-row qf-folder" });
         row.style.paddingLeft = (6 + Math.max(0, depth - 1) * 13) + "px";
+        if (f) row.addClass("is-hit");
         const tw = row.createSpan({ cls: "qf-twist" });
-        try { obsidian_1.setIcon(tw, this.isExpanded(node.relPath) ? "chevron-down" : "chevron-right"); } catch (e) { }
+        try { obsidian_1.setIcon(tw, this.isOpen(node) ? "chevron-down" : "chevron-right"); } catch (e) { }
         row.createSpan({ cls: "qf-wname", text: node.name });
-        row.createSpan({ cls: "qf-wcount", text: String(node.total) });
-        row.title = node.relPath + " · " + node.total + " 篇";
+        if (f) {
+            /* 命中数 / 总数：一眼看出这个目录是被整段留下还是只留了几篇 */
+            const hit = f.counts.get(node.relPath) || 0;
+            row.createSpan({ cls: "qf-wcount is-hit", text: hit + "/" + node.total });
+        } else {
+            row.createSpan({ cls: "qf-wcount", text: String(node.total) });
+        }
+        row.title = node.relPath + (f ? " · 命中 " + (f.counts.get(node.relPath) || 0) + " / 共 " + node.total + " 篇" : " · " + node.total + " 篇");
         row.addEventListener("click", () => this.toggleFolder(node));
         return row;
     }
 
-    noteRow(node, depth) {
+    noteRow(node, depth, charPos) {
         const item = node.item;
         const row = this.body.createDiv({ cls: "qf-row qf-note" });
         row.style.paddingLeft = (6 + Math.max(0, depth - 1) * 13 + 15) + "px";
@@ -870,11 +1003,14 @@ class FinderPanel {
                 dot.addClass("is-none");
             }
         }
-        /* 私密不再画标记：整行压到 30% 透明度（CSS 里 .qf-note.is-private） */
-        if (item.visibility === "unopen") row.addClass("is-private");
+        /* 私密不再画标记：整行压到 30% 透明度（CSS 里 .qf-note.is-private）。
+         * 例外：条件里明写了 @unopen 时不压暗 —— 整屏结果全私密、全糊成三成没法读。 */
+        if (item.visibility === "unopen" && !(this.filter && this.filter.vis.indexOf("unopen") >= 0)) {
+            row.addClass("is-private");
+        }
         if (item.status === "undone") row.addClass("is-undone");
         const name = row.createSpan({ cls: "qf-wname" });
-        name.innerHTML = highlightName(item.name, null);
+        name.innerHTML = highlightName(item.name, charPos && charPos.length ? charPos : null);
         this.flagDots(row, item);
         this.detailLine(row, item);
         row.title = this.tooltip(item);
@@ -961,82 +1097,23 @@ class FinderPanel {
     }
 
     toggleFolder(node) {
+        if (this.filter) {
+            /* 筛选态：折叠状态只活在这次筛选里，不写进 expandedDirs，
+             * 免得筛一次就改掉用户平时的树形展开习惯。 */
+            if (this.isOpen(node)) {
+                this.filter.open.delete(node.relPath);
+                this.filterCollapsed.add(node.relPath);
+            } else {
+                this.filter.open.add(node.relPath);
+                this.filterCollapsed.delete(node.relPath);
+            }
+            this.renderTree();
+            this.revealNode(node);
+            return;
+        }
         this.setExpanded(node.relPath, !this.isExpanded(node.relPath));
         this.renderTree();
         this.revealNode(node);
-    }
-
-    /* ---------- 搜索结果 ---------- */
-
-    renderSearch(q) {
-        if (!this.body || this.destroyed) return;
-        this.mode = "search";
-        const results = this.index.search(q);
-        this.body.empty();
-        this.rows = [];
-        this.active = 0;
-        if (!results.length) {
-            this.body.createDiv({
-                cls: "qf-empty",
-                text: "没有匹配。试试拼音首字母（fxdl）、/分类、#标签，或 @undone / @unopen / @过时 / @深40 / @长",
-            });
-            return;
-        }
-        for (const r of results) {
-            this.rows.push({ kind: "note", node: { item: r.item }, el: this.resultRow(r), result: r });
-        }
-        this.paint();
-    }
-
-    resultRow(r) {
-        const it = r.item;
-        const row = this.body.createDiv({ cls: "qf-row qf-result" });
-        if (this.settings.showStatusDot !== false) {
-            const dot = row.createSpan({ cls: "qf-dot" });
-            if (it.status) {
-                dot.dataset.status = it.status;
-                dot.title = STATUS_LABEL[it.status] || it.status;
-            } else {
-                dot.addClass("is-none");
-            }
-        }
-        const main = row.createDiv({ cls: "qf-main" });
-        const nameEl = main.createDiv({ cls: "qf-name" });
-        nameEl.innerHTML = highlightName(it.name, r.charPos);
-
-        const meta = main.createDiv({ cls: "qf-meta" });
-        if (r.reason) meta.createSpan({ cls: "qf-badge", text: r.reason });
-        /* 状态类徽标先出现：窄栏里被挤断时，丢的是路径和标签而不是这些。
-         * 窄栏不写「未完成」——左边红点已经表达了，省下的宽度留给路径。 */
-        if (it.status === "undone" && !this.compact) meta.createSpan({ cls: "qf-badge is-undone", text: "未完成" });
-        if (it.visibility === "unopen") meta.createSpan({ cls: "qf-badge is-private", text: "私密" });
-        if (it.freshness && (it.freshness !== "fresh" || this.settings.showFreshAll !== false)) {
-            meta.createSpan({ cls: "qf-badge qf-badge-fresh is-" + it.freshness, text: FRESH_LABEL[it.freshness] });
-        }
-        if (this.settings.showAiTitle && it.title && it.title !== it.name) {
-            meta.createSpan({ cls: "qf-title", text: it.title });
-        }
-        if (it.depth != null && !this.compact) meta.createSpan({ cls: "qf-num", text: "深度" + it.depth });
-        if (it.tokens) {
-            meta.createSpan({
-                cls: "qf-num",
-                text: it.tokens >= 1000 ? (it.tokens / 1000).toFixed(1) + "k字" : it.tokens + "字",
-            });
-        }
-        if (this.settings.showUpdated && it.updated) meta.createSpan({ cls: "qf-num", text: fmtDate(it.updated) });
-        if (it.dirRel) meta.createSpan({ cls: "qf-dir", text: it.dirRel });
-        if ((!this.compact || this.settings.showAiTags) && it.tags.length) {
-            for (const t of it.tags.slice(0, 3)) meta.createSpan({ cls: "qf-tag", text: "#" + t });
-        }
-        if (!this.compact && it.summary) main.createDiv({ cls: "qf-summary", text: it.summary });
-
-        row.title = this.tooltip(it);
-        row.addEventListener("click", (e) => {
-            this.focus();
-            this.openItem(it, e);
-        });
-        row.addEventListener("contextmenu", (e) => this.noteMenu(e, it));
-        return row;
     }
 
     /* ---------- 交互 ---------- */
@@ -1353,18 +1430,6 @@ class QuickFindSettingTab extends obsidian_1.PluginSettingTab {
                 }));
 
         new obsidian_1.Setting(containerEl)
-            .setName("最大结果数")
-            .setDesc("搜索最多返回多少条。")
-            .addSlider((s) => s
-                .setLimits(20, 200, 10)
-                .setValue(Number(this.plugin.settings.maxResults) || 60)
-                .setDynamicTooltip()
-                .onChange(async (v) => {
-                    this.plugin.settings.maxResults = v;
-                    await this.plugin.saveSettings();
-                }));
-
-        new obsidian_1.Setting(containerEl)
             .setName("未完成笔记加权")
             .setDesc("搜索时把 status: undone 的笔记略微提前，并在空输入时不额外显示。")
             .addToggle((t) => t
@@ -1377,6 +1442,9 @@ class QuickFindSettingTab extends obsidian_1.PluginSettingTab {
         containerEl.createEl("h4", { text: "查询语法" });
         containerEl.createEl("p", { cls: "setting-item-description" }).setText(
             "空格分隔 = AND；如 fxdl（拼音首字母）、反向代理（字面）、/网络（目录）、#homelab（标签）、@undone（状态）。"
+        );
+        containerEl.createEl("p", { cls: "setting-item-description" }).setText(
+            "条件不会切到另一个「结果列表页」，而是在目录树上剪枝：没命中的目录整段收起来，命中的笔记还在原来的分类下面，目录右侧给出「命中/总数」。"
         );
     }
 }

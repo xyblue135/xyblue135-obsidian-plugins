@@ -194,7 +194,8 @@ function ok(name, cond, detail) {
     ok("单字母有结果", index.search("a").length > 0, index.search("a").length + " 条");
     const multi = index.search("docker 容器");
     ok("多词 AND 生效", multi.length >= 0, multi.length + " 条");
-    ok("结果数不超上限", index.search("a").length <= plugin.settings.maxResults);
+    ok("搜索不再按固定上限截断（筛选要目录计数准确）", index.search("@可用").length > 100,
+        "@可用 -> " + index.search("@可用").length + " 条");
 
     console.log("\n=== 6. 性能 ===");
     const qs = ["a", "fwq", "docker", "@undone", "/运维", "反代", "fzdl", "k8s 部署"];
@@ -282,14 +283,137 @@ function ok(name, cond, detail) {
         ok("再点一次能折叠", panel.rows.length === tree.children.length, panel.rows.length + " 行");
     }
 
-    panel.input.value = "fxdl";
-    panel.render();
-    ok("输入即切到搜索结果", panel.mode === "search" && panel.rows.length > 0,
-        panel.rows.length ? panel.rows.length + " 条" : "0 条");
-    panel.input.value = "";
-    panel.render();
-    ok("清空输入回到目录树", panel.mode === "tree", "当前 " + panel.mode);
+    /* ---- 9b. 筛选 = 在树上剪枝（不是切到扁平列表） ---- */
+    console.log("\n=== 9b. 筛选保留目录结构 ===");
+    const ancestryOk = (rows) => {
+        const nodes = new Set(rows.map((r) => r.node));
+        return rows.filter((r) => r.kind === "note").every((r) => {
+            let p = r.node.parent;
+            while (p && p.relPath) {
+                if (!nodes.has(p)) return false;
+                p = p.parent;
+            }
+            return true;
+        });
+    };
+    {
+        panel.input.value = "fxdl";
+        panel.render();
+        const rows = panel.rows;
+        const noteRowsF = rows.filter((r) => r.kind === "note");
+        const folderRowsF = rows.filter((r) => r.kind === "folder");
+        ok("输入条件后仍是目录树（mode=filter，DOM 一行对一行）",
+            panel.mode === "filter" && !!panel.filter && panel.body.children.length === rows.length,
+            noteRowsF.length + " 篇 / " + folderRowsF.length + " 个目录行");
+        ok("命中笔记的上级目录全部保留（能看出在哪个分类下）",
+            noteRowsF.length > 0 && ancestryOk(rows),
+            noteRowsF.length ? "父链完整" : "无命中");
+        ok("目录行一定含命中（没联系的分支整段剪掉）",
+            folderRowsF.every((r) => (panel.filter.counts.get(r.node.relPath) || 0) > 0 && r.node.total > 0),
+            folderRowsF.length + " 个目录");
+
+        const hitPaths = new Set(index.search("fxdl").map((r) => r.item.path));
+        ok("树上没有留下未命中的笔记",
+            noteRowsF.every((r) => hitPaths.has(r.node.item.path)),
+            noteRowsF.length + " 篇全命中");
+        ok("命中数不被 maxResults(60) 截断",
+            panel.filter.total === hitPaths.size,
+            panel.filter.total + " = " + hitPaths.size);
+        ok("命中条 + 目录计数一致",
+            folderRowsF.every((r) => {
+                const hit = panel.filter.counts.get(r.node.relPath) || 0;
+                const el2 = r.el.children.find((c) => c.hasClass("qf-wcount"));
+                return !!el2 && (el2.textContent === String(hit) || el2.textContent === hit + "/" + r.node.total);
+            }),
+            "3 或 3/12 两种写法");
+
+        panel.input.value = "";
+        panel.render();
+        ok("清空条件回到完整目录树", panel.mode === "tree" && !panel.filter && panel.rows.length > rows.length,
+            panel.rows.length + " 行");
+        console.log("    fxdl 命中 " + noteRowsF.length + " 篇 / 保留目录 " + folderRowsF.length + " 个");
+    }
     console.log("    首屏 " + firstRows + " 行 / 全展开 " + (folders + notes) + " 行");
+
+    /* ---- 9c. 筛选态的交互：折叠、状态条、空态、大结果集 ---- */
+    console.log("\n=== 9c. 筛选态交互 ===");
+    {
+        const before = JSON.stringify(plugin.settings.expandedDirs || null);
+        panel.input.value = "@undone @unopen";
+        panel.render();
+        const f = panel.filter;
+        const noteRowsC = panel.rows.filter((r) => r.kind === "note");        ok("@undone @unopen 组合筛出来仍是树",
+            panel.mode === "filter" && !!f && f.total > 0 && noteRowsC.length > 0,
+            (f ? f.total : 0) + " 篇 / " + (panel.rows.length - noteRowsC.length) + " 个目录");
+        ok("组合条件同时成立（每行都 undone + unopen）",
+            noteRowsC.every((r) => r.node.item.status === "undone" && r.node.item.visibility === "unopen"),
+            noteRowsC.length + " 篇");
+
+        // 明写 @unopen 时不压暗：整屏全私密、全糊成 30% 根本没法读
+        panel.input.value = "@unopen";
+        panel.render();
+        panel.expandAll(true);
+        const privFiltered = panel.rows.filter((r) => r.kind === "note");
+        ok("显式筛私密时不压暗",
+            privFiltered.length === panel.filter.total && privFiltered.length > 0 &&
+            privFiltered.every((r) => !r.el.hasClass("is-private")),
+            privFiltered.length + " 行全亮");
+        panel.input.value = "@undone";
+        panel.render();
+        ok("普通条件下私密仍压到 30%",
+            panel.rows.filter((r) => r.kind === "note" && r.node.item.visibility === "unopen")
+                .every((r) => r.el.hasClass("is-private")),
+            "is-private 仍在");
+        panel.input.value = "@undone @unopen";
+        panel.render();
+
+        // 折叠 / 展开：只影响这一次筛选，不写进 expandedDirs
+        const folder = panel.rows.find((r) => r.kind === "folder" && (f.counts.get(r.node.relPath) || 0) > 0);
+        const beforeCount = panel.rows.length;
+        folder.el.dispatch("click");
+        ok("筛选态点目录能折叠", panel.rows.length < beforeCount, beforeCount + " -> " + panel.rows.length);
+        ok("筛选态的折叠不污染 expandedDirs（平时习惯保持不变）",
+            JSON.stringify(plugin.settings.expandedDirs || null) === before, "settings 未变");
+        const again = panel.rows.find((r) => r.kind === "folder" && r.node === folder.node);
+        again.el.dispatch("click");
+        ok("再点一次能展开回来", panel.rows.length === beforeCount, panel.rows.length + " 行");
+
+        // 状态条：命中数 + 一键清空
+        ok("状态条显示命中数",
+            !!panel.hitbarEl && !panel.hitbarEl.hasClass("is-hidden") &&
+            panel.hitbarEl.children.some((c) => c.hasClass("qf-hit-text") &&
+                c.textContent.indexOf(String(f.total)) >= 0),
+            panel.hitbarEl ? panel.hitbarEl.children.map((c) => c.textContent).join(" | ") : "无");
+        const clearBtn = panel.hitbarEl.children.find((c) => c.hasClass("qf-hit-clear"));
+        if (clearBtn) clearBtn.dispatch("click");
+        ok("点「清空」回到完整树并收起状态条",
+            panel.input.value === "" && !panel.filter && panel.hitbarEl.hasClass("is-hidden"),
+            "input=" + JSON.stringify(panel.input.value));
+
+        // 空集：不崩、有提示、状态条还在
+        panel.input.value = "zzzzqqqq";
+        panel.render();
+        ok("筛不到任何东西时给空态提示",
+            !!panel.filter && panel.filter.total === 0 &&
+            panel.body.children.some((c) => c.hasClass("qf-empty")),
+            "空态 " + panel.body.children.length + " 个节点");
+        panel.input.value = "";
+        panel.render();
+
+        // 大结果集：只展开顶层，先给「哪些分类有货」的鸟瞰
+        panel.input.value = "@可用";
+        panel.render();
+        const openPaths = Array.from((panel.filter && panel.filter.open) || []);
+        ok("命中很多时只展开顶层（先看分类分布，别一次刷上千行）",
+            !!panel.filter && panel.filter.total > 80 &&
+            openPaths.length > 0 && openPaths.every((p) => p.indexOf("/") < 0),
+            panel.filter.total + " 篇 / 展开 " + openPaths.length + " 个顶层目录");
+        ok("大结果集也能点到笔记（顶层展开后下一层可见）",
+            panel.rows.filter((r) => r.kind === "folder").length >= openPaths.length,
+            panel.rows.length + " 行");
+        panel.input.value = "";
+        panel.render();
+    }
 
     /* ---- 10. 元数据联动（visibility / freshness / depth / tokens / 排序） ---- */
     console.log("\n=== 10. 元数据联动 ===");
@@ -464,10 +588,19 @@ function ok(name, cond, detail) {
         // 点第一个 = 筛未完成
         panel.chips[0].el.dispatch("click");
         ok("点「未完成」填入 @undone", panel.input.value === "@undone", JSON.stringify(panel.input.value));
-        ok("点完切到搜索结果且全是 undone",
-            panel.mode === "search" && panel.rows.length > 0 &&
-            panel.rows.every((r) => r.node.item.status === "undone"),
-            panel.rows.length + " 条");
+        const undRows = panel.rows;
+        const undNotes = undRows.filter((r) => r.kind === "note");
+        const undFolders = undRows.filter((r) => r.kind === "folder");
+        ok("点命令按钮仍停在目录树，不跳转到列表",
+            panel.mode === "filter" && undFolders.length > 0 && undNotes.length > 0,
+            undNotes.length + " 篇 / " + undFolders.length + " 个目录");
+        ok("树上只剩未完成（目录行按命中数保留）",
+            undNotes.every((r) => r.node.item.status === "undone") &&
+            undFolders.every((r) => (panel.filter.counts.get(r.node.relPath) || 0) > 0),
+            panel.filter.total + " 篇命中");
+        ok("命中数超过 maxResults 也不丢（@undone 有 " + index.search("@undone").length + " 篇）",
+            panel.filter.total === index.search("@undone").length,
+            panel.filter.total + " 篇");
         ok("已生效的按钮点亮", panel.chips[0].el.hasClass("is-on"));
 
         panel.chips[0].el.dispatch("click");
@@ -530,13 +663,20 @@ function ok(name, cond, detail) {
             !!detTitleEl && detTitleEl.textContent === sample.node.item.title,
             detTitleEl ? detTitleEl.textContent : "无");
 
-        // 搜索结果里也要认这三个开关
-        const resRow = panel.resultRow(index.search("docker")[0]);
-        const resMain = resRow.children.find((c) => c.hasClass("qf-main"));
-        const resMeta = resMain && resMain.children.find((c) => c.hasClass("qf-meta"));
-        ok("搜索结果行也吃这三个开关",
-            !!resMeta && resMeta.children.some((c) => c.hasClass("qf-title")),
-            resMeta ? resMeta.children.map((c) => Array.from(c._cls).join(".")).join(" | ") : "无 meta");
+        // 筛选态下行同样吃这三个开关（筛选不是另一套渲染，只是树被剪了枝）
+        panel.input.value = "@undone";
+        panel.render();
+        const fRows2 = panel.rows.filter((r) => r.kind === "note");
+        const fWithDetail = fRows2.filter((r) => r.node.item.title && r.node.item.title !== r.node.item.name);
+        ok("筛选态的行同样是树行（不是旧的结果行）",
+            fRows2.length > 0 && fRows2.every((r) => r.el.hasClass("qf-note")),
+            fRows2.length + " 行");
+        ok("筛选态下第二行开关也生效",
+            fWithDetail.length > 0 &&
+            fWithDetail.every((r) => r.el.children.some((c) => c.hasClass("qf-detail"))),
+            fWithDetail.length + " 行带第二行");
+        panel.input.value = "";
+        panel.render();
 
         // 只开「更新时间」：日期挂在第一行末尾，不单独占一行
         plugin.settings.showAiTitle = false;
