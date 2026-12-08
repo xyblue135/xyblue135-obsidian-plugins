@@ -1956,3 +1956,4 @@ module.exports.newNoteContent = newNoteContent;
 module.exports.normalizeWhitelist = normalizeWhitelist;
 module.exports.pathInWhitelist = pathInWhitelist;
 module.exports.DEFAULT_WHITELIST = DEFAULT_WHITELIST;
+module.exports.DEFAULT_SETTINGS = DEFAULT_SETTINGS;
