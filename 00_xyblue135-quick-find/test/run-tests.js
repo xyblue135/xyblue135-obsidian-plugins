@@ -291,6 +291,95 @@ function ok(name, cond, detail) {
     ok("清空输入回到目录树", panel.mode === "tree", "当前 " + panel.mode);
     console.log("    首屏 " + firstRows + " 行 / 全展开 " + (folders + notes) + " 行");
 
+    /* ---- 10. 元数据联动（visibility / freshness / depth / tokens / 排序） ---- */
+    console.log("\n=== 10. 元数据联动 ===");
+    {
+        const idx = plugin.index;
+        const all = idx.items;
+
+        // 索引字段完整性
+        const missVis = all.filter((i) => !i.visibility).length;
+        const missFresh = all.filter((i) => !i.freshness).length;
+        const missTok = all.filter((i) => !i.tokens).length;
+        const missUpd = all.filter((i) => !i.updated).length;
+        ok("索引覆盖 visibility", missVis <= 5, missVis + " 篇缺失");
+        ok("索引覆盖 AI_freshness", missFresh <= 25, missFresh + " 篇缺失");
+        ok("索引覆盖 token_count", missTok <= 15, missTok + " 篇为 0");
+        ok("索引覆盖 updated", missUpd === 0, missUpd + " 篇缺失");
+
+        // 17 位时间戳解析
+        const sample = all.filter((i) => i.verified)[0];
+        const d = sample ? new Date(sample.verified) : null;
+        ok("updated / AI_last_verified 时间戳解析正确",
+            !!sample && d.getFullYear() >= 2020 && d.getFullYear() <= 2100,
+            sample ? sample.name + " -> " + d.toISOString().slice(0, 10) : "无可解析样本");
+
+        // status 与 visibility 必须是两个独立维度
+        const doneUnopen = all.filter((i) => i.status === "done" && i.visibility === "unopen").length;
+        const undoneOpen = all.filter((i) => i.status === "undone" && i.visibility === "open").length;
+        ok("done + unopen 仍被保留（两字段没被合并）", doneUnopen > 0, doneUnopen + " 篇");
+        ok("undone + open 仍被保留", undoneOpen > 0, undoneOpen + " 篇");
+
+        // @open / @unopen —— 修复前这两个查询恒为空
+        const unopenRes = idx.search("@unopen");
+        ok("@unopen 能查到结果（修复前恒为空）", unopenRes.length > 0, unopenRes.length + " 条");
+        ok("@unopen 结果全是私密", unopenRes.every((r) => r.item.visibility === "unopen"));
+        const openRes = idx.search("@open");
+        ok("@open 能查到结果", openRes.length > 0, openRes.length + " 条");
+        ok("@open 结果全是公开", openRes.every((r) => r.item.visibility === "open"));
+
+        const combo = idx.search("@undone @unopen");
+        ok("@undone @unopen 组合过滤生效",
+            combo.length > 0 && combo.every((r) => r.item.status === "undone" && r.item.visibility === "unopen"),
+            combo.length + " 条");
+
+        // 时效
+        const stale = idx.search("@过时");
+        ok("@过时 能查到结果", stale.length > 0, stale.length + " 条");
+        ok("@过时 结果全是 stale/old",
+            stale.every((r) => r.item.freshness === "stale" || r.item.freshness === "old"));
+
+        // 深度 / 篇幅
+        const deep = idx.search("@深50");
+        ok("@深50 结果全部 depth>=50", deep.length > 0 && deep.every((r) => r.item.depth >= 50), deep.length + " 条");
+        const deepDefault = idx.search("@深");
+        ok("@深 默认阈值 40", deepDefault.length > 0 && deepDefault.every((r) => r.item.depth >= 40),
+            deepDefault.length + " 条");
+        const longRes = idx.search("@长3000");
+        ok("@长3000 结果全部 >=3000 字", longRes.length > 0 && longRes.every((r) => r.item.tokens >= 3000),
+            longRes.length + " 条");
+        const emptyRes = idx.search("@空");
+        ok("@空 能查出空壳笔记", emptyRes.length > 0 && emptyRes.every((r) => r.item.tokens <= 100),
+            emptyRes.length + " 条");
+
+        // 排序
+        const descCheck = (arr, key) => {
+            for (let i = 1; i < arr.length; i++) if ((arr[i - 1].item[key] || 0) < (arr[i].item[key] || 0)) return false;
+            return arr.length > 1;
+        };
+        const byDepth = idx.search("@深20 ~深度");
+        ok("~深度 按深度降序", descCheck(byDepth, "depth"), byDepth.length + " 条");
+        const bySize = idx.search("@长1000 ~篇幅");
+        ok("~篇幅 按字数降序", descCheck(bySize, "tokens"), bySize.length + " 条");
+        const byTime = idx.search("@undone ~时间");
+        ok("~时间 按更新时间降序", descCheck(byTime, "updated"), byTime.length + " 条");
+
+        // 渲染：树行挂了私密 / 过时标记
+        panel.expandAll(true);
+        const flagged = panel.rows.filter((r) => r.el.children.some((c) => c.hasClass("qf-flag")));
+        ok("树里私密/过时笔记带行尾标记", flagged.length > 0, flagged.length + " 行带标记");
+
+        // 悬停详情
+        const someItem = all.filter((i) => i.summary && i.depth != null)[0];
+        const tip = someItem ? panel.tooltip(someItem) : "";
+        ok("悬停详情含摘要与指标",
+            !!someItem && tip.indexOf(someItem.summary) >= 0 && /深度 \d+/.test(tip) && /字/.test(tip),
+            tip.split("\n").length + " 行");
+
+        console.log("    私密 " + unopenRes.length + " / 过时 " + stale.length +
+            " / 深度>=50 " + deep.length + " / 空壳 " + emptyRes.length + " / 带标记行 " + flagged.length);
+    }
+
     console.log("\n" + "=".repeat(48));
     console.log(`通过 ${pass} / ${pass + fail}`);
     if (fail) { console.log("失败项:"); failures.forEach((f) => console.log("  - " + f)); }

@@ -219,7 +219,7 @@
 
 .qf-panel .qf-meta {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;          /* 窄栏里一旦换行，每行就占 3 行高度 */
     align-items: center;
     gap: 6px;
     margin-top: 2px;
@@ -227,8 +227,15 @@
     color: var(--text-muted);
 }
 
+/* 除路径外都不收缩：被截断的应当是路径，不是「私密」这种状态 */
+.qf-panel .qf-meta > * {
+    flex: 0 0 auto;
+}
+
 .qf-panel .qf-meta .qf-dir,
 .qf-panel .qf-meta .qf-title {
+    flex: 0 1 auto;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -261,6 +268,77 @@
     color: var(--text-accent);
     font-weight: 600;
     padding: 0;
+}
+
+/* ---------- 元数据标记（私密 / 过时 / 数值指标） ---------- */
+
+/* 私密笔记：名字降一档，和公开的区分开（全库 84 篇 unopen） */
+.qf-panel .qf-note.is-private .qf-wname {
+    color: var(--text-muted);
+}
+
+/* 行尾 6px 小标记：形状 + 填充 + 颜色三重区分，几乎不占宽度 */
+.qf-panel .qf-flag {
+    flex: 0 0 auto;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+}
+
+/* 私密 = 灰色实心方块（持续属性，靠形状和「过时」的圆点分开） */
+.qf-panel .qf-flag[data-flag="private"] {
+    border-radius: 1px;
+    background: var(--text-faint);
+    opacity: 0.8;
+}
+
+/* 过时 = 彩色空心圈（需要处理的动作项） */
+.qf-panel .qf-flag[data-flag="stale"] {
+    background: transparent;
+    box-shadow: inset 0 0 0 1.5px var(--color-yellow, #c08a00);
+}
+
+.qf-panel .qf-flag[data-flag="old"] {
+    background: var(--color-orange, #d96a00);
+}
+
+/* 搜索结果里的文字徽标 */
+.qf-panel .qf-badge.is-undone {
+    color: var(--color-red, #e5484d);
+    background: rgba(229, 72, 77, 0.12);
+}
+
+.qf-panel .qf-badge.is-private {
+    color: var(--text-muted);
+    background: var(--background-modifier-border);
+}
+
+.qf-panel .qf-badge.is-stale {
+    color: var(--color-yellow, #a87800);
+    background: rgba(217, 164, 0, 0.16);
+}
+
+.qf-panel .qf-badge.is-old {
+    color: var(--color-orange, #c25a00);
+    background: rgba(217, 106, 0, 0.16);
+}
+
+.qf-panel .qf-num {
+    flex: 0 0 auto;
+    color: var(--text-faint);
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+}
+
+.qf-panel .qf-summary {
+    margin-top: 3px;
+    font-size: 11px;
+    line-height: 1.45;
+    color: var(--text-muted);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
 }
 
 /* ---------- 空态 ---------- */

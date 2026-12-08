@@ -1,7 +1,7 @@
 {
   "id": "00_xyblue135-quick-find",
   "name": "xyblue135 · 快速查找",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "minAppVersion": "1.5.0",
   "description": "【xyblue135 开源插件】左侧栏常驻的干净文章目录树：只列笔记，隐藏 fu_jian 与全部附件，并把「文章名/文章名.md」压平成一层；顶部搜索支持拼音首字母（fxdl）、/分类、#标签、@状态，↑↓ 上下、→← 展开折叠、Enter 打开。索引走 metadataCache，首屏只渲染已展开的部分，不拖慢启动。",
   "author": "xyblue135",

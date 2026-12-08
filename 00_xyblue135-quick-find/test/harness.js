@@ -116,7 +116,19 @@ function makeEl() {
         removeClass(...c) { c.forEach((x) => this._cls.delete(x)); return this; },
         toggleClass(c, on) { on ? this._cls.add(c) : this._cls.delete(c); return this; },
         hasClass(c) { return this._cls.has(c); },
-        createEl(tag, o) { const e = makeEl(); e.tag = tag; e.settings = o || {}; this.children.push(e); return e; },
+        /* 真 DOM 的 createEl 会把 opts.cls 落到 classList、opts.text 落到 textContent，
+         * 替身也必须照做 —— 否则用 createSpan({cls:"x"}) 建的子元素 hasClass 查不到 */
+        createEl(tag, o) {
+            const e = makeEl();
+            e.tag = tag;
+            e.settings = o || {};
+            if (e.settings.cls) {
+                String(e.settings.cls).split(/\s+/).filter(Boolean).forEach((c) => e._cls.add(c));
+            }
+            if (e.settings.text != null) e._text = String(e.settings.text);
+            this.children.push(e);
+            return e;
+        },
         createDiv(o) { return this.createEl("div", o); },
         createSpan(o) { return this.createEl("span", o); },
         setText(t) { this._text = t; return this; },

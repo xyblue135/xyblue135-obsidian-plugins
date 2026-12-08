@@ -21,6 +21,7 @@ const DEFAULT_SETTINGS = {
     ribbonIcon: false,          // 不往最左边那根竖条加图标
     defaultExpandDepth: 1,      // 首次展开到第几层
     showStatusDot: true,
+    showMetaFlags: true,        // 行尾标记私密 / 过时（5px 圆点）
     expandedDirs: null,         // null = 未初始化，按 defaultExpandDepth 展开
 };
 
@@ -149,8 +150,59 @@ function highlightName(name, charPositions) {
 
 /* ---------------- 索引 ---------------- */
 
-const STATUS_KEYS = ["done", "undone", "open", "unopen"];
+/* status 与 visibility 是两个独立维度：全库有 8 篇 done+unopen、2 篇 undone+open，
+ * 合成一个字段会丢信息。早期代码把 open/unopen 一起塞进 STATUS_KEYS，item.status 却只读
+ * fm.status（全库只有 done/undone），导致 @open / @unopen 永远匹配不到任何笔记。 */
+const DONE_KEYS = ["done", "undone"];
+const VIS_KEYS = ["open", "unopen"];
+const STATUS_KEYS = DONE_KEYS.concat(VIS_KEYS);   // 兼容旧引用
 const STATUS_LABEL = { done: "完成", undone: "未完成", open: "公开", unopen: "私密" };
+const FRESH_LABEL = { fresh: "仍可用", stale: "部分过时", old: "主体过时" };
+
+/* frontmatter 的时间是 17 位 yyyyMMddHHmmssSSS 字符串（updated / AI_last_verified） */
+function parseStamp(v) {
+    const s = String(v == null ? "" : v).trim();
+    if (!/^\d{14,17}$/.test(s)) return 0;
+    const t = new Date(
+        +s.slice(0, 4), +s.slice(4, 6) - 1, +s.slice(6, 8),
+        +s.slice(8, 10) || 0, +s.slice(10, 12) || 0, +s.slice(12, 14) || 0
+    ).getTime();
+    return t > 0 ? t : 0;
+}
+
+function fmtDate(ms) {
+    if (!ms) return "";
+    const d = new Date(ms);
+    if (isNaN(d.getTime())) return "";
+    const p = (n) => (n < 10 ? "0" : "") + n;
+    return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
+}
+
+/* AI_freshness 是「🟢 仍可用」这类带灯文本（全库 629/116 两种），去灯归一化成三档。
+ * 同时兼容没有 emoji 的纯文本，避免上游插件改格式后又对不上。 */
+function normalizeFreshness(v) {
+    const s = String(v == null ? "" : v);
+    if (/🔴/.test(s)) return "old";
+    if (/🟡/.test(s)) return "stale";
+    if (/🟢/.test(s)) return "fresh";
+    if (/主体过时|高度过时|严重过时/.test(s)) return "old";
+    if (/部分过时|局部过时/.test(s)) return "stale";
+    if (/仍可用|仍然可用|未过时/.test(s)) return "fresh";
+    return "";
+}
+
+function numOf(v) {
+    const n = Number(String(v == null ? "" : v).trim());
+    return isFinite(n) ? n : 0;
+}
+
+/* 排序器：query 里写 ~深度 / ~篇幅 / ~时间 / ~名称 时覆盖相关度排序 */
+const SORTERS = {
+    depth: (a, b) => (b.item.depth || 0) - (a.item.depth || 0) || (b.item.tokens || 0) - (a.item.tokens || 0),
+    size: (a, b) => (b.item.tokens || 0) - (a.item.tokens || 0) || (a.item.name < b.item.name ? -1 : 1),
+    recent: (a, b) => (b.item.updated || 0) - (a.item.updated || 0),
+    name: (a, b) => a.item.name.localeCompare(b.item.name, "zh"),
+};
 
 class QuickFindIndex {
     constructor(plugin) {
@@ -184,6 +236,9 @@ class QuickFindIndex {
             const title = fm.AI_title || "";
             const tags = Array.isArray(fm.AI_tags) ? fm.AI_tags.map(String) : (fm.tags ? String(fm.tags).split(/[,\s]+/).filter(Boolean) : []);
             const status = String(fm.status || "").replace(/^[🟢🔴🟡⚪]\s*/u, "").trim().toLowerCase();
+            const vis = String(fm.visibility || "").replace(/^[🟢🔴🟡⚪]\s*/u, "").trim().toLowerCase();
+            const mtime = (file.stat && file.stat.mtime) || 0;
+            const depthRaw = String(fm.AI_technical_depth == null ? "" : fm.AI_technical_depth).trim();
             const item = {
                 file,
                 name,
@@ -195,9 +250,20 @@ class QuickFindIndex {
                 titleLower: String(title).toLowerCase(),
                 tags,
                 tagsLower: tags.map((t) => String(t).toLowerCase()),
-                status: STATUS_KEYS.indexOf(status) >= 0 ? status : "",
+                /* 进度：done / undone */
+                status: DONE_KEYS.indexOf(status) >= 0 ? status : "",
+                /* 公开性：open / unopen —— 独立维度，不能从 status 推 */
+                visibility: VIS_KEYS.indexOf(vis) >= 0 ? vis : "",
+                /* AI 判定的时效三档 */
+                freshness: normalizeFreshness(fm.AI_freshness),
+                freshNote: String(fm.AI_freshness_note || "").replace(/^\|-\s*/, "").trim(),
+                depth: depthRaw === "" ? null : numOf(depthRaw),
+                tokens: numOf(fm.token_count),
+                verified: parseStamp(fm.AI_last_verified),
+                /* updated 是笔记自己的更新时间戳，比文件 mtime 更能反映「内容何时改过」 */
+                updated: parseStamp(fm.updated) || mtime,
                 summary: fm.AI_summary_short || "",
-                mtime: (file.stat && file.stat.mtime) || 0,
+                mtime,
                 py,
                 pyIndex: index,
             };
@@ -216,21 +282,69 @@ class QuickFindIndex {
         return this;
     }
 
-    /* 解析查询串 -> { text: [...], dirs: [...], tags: [...], states: [...] } */
+    /* 查询串 -> { text, dirs, tags, states, vis, flags, sort }
+     *
+     *   /分类   #标签
+     *   @done @undone             进度
+     *   @open @unopen             公开性（@private / @pub 同义）
+     *   @过时 @旧 @新              时效（AI_freshness 三档）
+     *   @深 @深50                  技术深度 >= 50（裸 @深 默认 40，p75 是 43）
+     *   @长 @长2000                篇幅（token_count，裸 @长 默认 1500，p75 是 1799）
+     *   @空 @短                    空壳（<100 字，全库 10 篇）/ 短文（<800 字）
+     *   ~深度 ~篇幅 ~时间 ~名称      覆盖相关度排序
+     *
+     * 多个条件之间是 AND，可与文本 token 混用。 */
     parseQuery(q) {
-        const out = { text: [], dirs: [], tags: [], states: [] };
+        const out = { text: [], dirs: [], tags: [], states: [], vis: [], flags: [], sort: null };
         const parts = String(q || "").trim().split(/\s+/).filter(Boolean);
         for (const p of parts) {
-            if (p.startsWith("/") && p.length > 1) out.dirs.push(p.slice(1).toLowerCase());
-            else if (p.startsWith("#") && p.length > 1) out.tags.push(p.slice(1).toLowerCase());
-            else if (p.startsWith("@") && p.length > 1) {
+            if (p.startsWith("/") && p.length > 1) { out.dirs.push(p.slice(1).toLowerCase()); continue; }
+            if (p.startsWith("#") && p.length > 1) { out.tags.push(p.slice(1).toLowerCase()); continue; }
+            if (p.startsWith("~") && p.length > 1) {
                 const v = p.slice(1).toLowerCase();
-                if (STATUS_KEYS.indexOf(v) >= 0) out.states.push(v);
-                else if (v === "todo" || v === "un") out.states.push("undone");
-                else if (v === "ok") out.states.push("done");
-            } else out.text.push(p.toLowerCase());
+                if (v === "深度" || v === "depth") out.sort = "depth";
+                else if (v === "篇幅" || v === "size" || v === "len") out.sort = "size";
+                else if (v === "时间" || v === "recent" || v === "updated") out.sort = "recent";
+                else if (v === "名称" || v === "name") out.sort = "name";
+                continue;
+            }
+            if (p.startsWith("@") && p.length > 1) {
+                const v = p.slice(1).toLowerCase();
+                let m;
+                if (DONE_KEYS.indexOf(v) >= 0) { out.states.push(v); continue; }
+                if (v === "todo" || v === "pending" || v === "un") { out.states.push("undone"); continue; }
+                if (v === "ok" || v === "finish") { out.states.push("done"); continue; }
+                if (VIS_KEYS.indexOf(v) >= 0) { out.vis.push(v); continue; }
+                if (v === "private" || v === "priv") { out.vis.push("unopen"); continue; }
+                if (v === "public" || v === "pub") { out.vis.push("open"); continue; }
+                if (v === "过时" || v === "stale") { out.flags.push({ type: "fresh", any: ["stale", "old"] }); continue; }
+                if (v === "旧" || v === "old") { out.flags.push({ type: "fresh", any: ["old"] }); continue; }
+                if (v === "新" || v === "fresh") { out.flags.push({ type: "fresh", any: ["fresh"] }); continue; }
+                if (v === "空" || v === "empty" || v === "stub") { out.flags.push({ type: "size", max: 100 }); continue; }
+                if (v === "短" || v === "short") { out.flags.push({ type: "size", max: 800 }); continue; }
+                if ((m = /^(?:深|deep)(\d+)$/.exec(v))) { out.flags.push({ type: "depth", min: +m[1] }); continue; }
+                if (v === "深" || v === "deep") { out.flags.push({ type: "depth", min: 40 }); continue; }
+                if ((m = /^(?:长|long)(\d+)$/.exec(v))) { out.flags.push({ type: "size", min: +m[1] }); continue; }
+                if (v === "长" || v === "long") { out.flags.push({ type: "size", min: 1500 }); continue; }
+            }
+            out.text.push(p.toLowerCase());
         }
         return out;
+    }
+
+    /* 数值 / 时效类过滤（放在循环外，避免每个 item 重复解析 query） */
+    matchFlags(item, flags) {
+        for (const f of flags) {
+            if (f.type === "fresh") {
+                if (!item.freshness || f.any.indexOf(item.freshness) < 0) return false;
+            } else if (f.type === "depth") {
+                if (item.depth == null || item.depth < f.min) return false;
+            } else if (f.type === "size") {
+                if (f.min != null && item.tokens < f.min) return false;
+                if (f.max != null && item.tokens > f.max) return false;
+            }
+        }
+        return true;
     }
 
     /* 单个文本 token 打分，返回 {score, charPos} 或 null
@@ -319,11 +433,15 @@ class QuickFindIndex {
         this.ensure();
         const parsed = this.parseQuery(query);
         const hasText = parsed.text.length > 0;
-        if (!hasText && !parsed.dirs.length && !parsed.tags.length && !parsed.states.length) return [];
+        const hasFilter = parsed.dirs.length || parsed.tags.length || parsed.states.length ||
+            parsed.vis.length || parsed.flags.length;
+        if (!hasText && !hasFilter) return [];
 
         const results = [];
         for (const item of this.items) {
             if (parsed.states.length && parsed.states.indexOf(item.status) < 0) continue;
+            if (parsed.vis.length && parsed.vis.indexOf(item.visibility) < 0) continue;
+            if (!this.matchFlags(item, parsed.flags)) continue;
             if (parsed.dirs.length) {
                 const d = item.dirRel.toLowerCase();
                 if (!parsed.dirs.every((x) => d.indexOf(x) >= 0)) continue;
@@ -344,10 +462,12 @@ class QuickFindIndex {
             if (!ok) continue;
             // 未完成 / 近期编辑的微调（只到 5 分，绝不参与决定主命中档的胜负）
             if (this.plugin.settings.markUndone && item.status === "undone") total += 5;
-            if (Date.now() - item.mtime < 30 * 86400000) total += 5;
+            if (!parsed.sort && Date.now() - item.mtime < 30 * 86400000) total += 5;
             results.push({ item, score: total, charPos });
         }
-        results.sort((a, b) => (b.score - a.score) || (b.item.mtime - a.item.mtime));
+        const sorter = SORTERS[parsed.sort];
+        if (sorter) results.sort(sorter);
+        else results.sort((a, b) => (b.score - a.score) || (b.item.updated - a.item.updated));
         return results.slice(0, this.plugin.settings.maxResults);
     }
 
@@ -471,7 +591,9 @@ class FinderPanel {
             type: "text",
             cls: "qf-input",
             attr: {
-                placeholder: this.compact ? "拼音 / 标题 / @undone" : "标题 / 拼音首字母(fxdl) / @undone / /分类 / #标签",
+                placeholder: this.compact
+                    ? "拼音 / 标题 / @unopen / @过时"
+                    : "标题 / 拼音首字母(fxdl) / @undone / @unopen / @过时 / @深40 / @长 / /分类 / #标签",
                 spellcheck: "false",
                 autocomplete: "off",
             },
@@ -656,9 +778,11 @@ class FinderPanel {
             }
         }
         if (item.status === "undone") row.addClass("is-undone");
+        if (item.visibility === "unopen") row.addClass("is-private");
         const name = row.createSpan({ cls: "qf-wname" });
         name.innerHTML = highlightName(item.name, null);
-        row.title = (item.rel ? item.rel + "\n" : "") + (item.title || item.name);
+        this.flagDots(row, item);
+        row.title = this.tooltip(item);
         row.addEventListener("click", (e) => {
             this.focus();
             this.openItem(item, e);
@@ -668,6 +792,40 @@ class FinderPanel {
         });
         row.addEventListener("contextmenu", (e) => this.noteMenu(e, item));
         return row;
+    }
+
+    /* 行尾小标记：5px 圆点，几乎不占宽度（窄栏里名字仍能显示 240px 以上） */
+    flagDots(parent, item) {
+        if (this.settings.showMetaFlags === false) return;
+        if (item.visibility === "unopen") {
+            const d = parent.createSpan({ cls: "qf-flag" });
+            d.dataset.flag = "private";
+            d.title = "私密 · visibility: unopen";
+        }
+        if (item.freshness === "stale" || item.freshness === "old") {
+            const d = parent.createSpan({ cls: "qf-flag" });
+            d.dataset.flag = item.freshness;
+            d.title = "时效 · " + (FRESH_LABEL[item.freshness] || item.freshness);
+        }
+    }
+
+    /* 悬停详情：路径 / AI 标题 / 摘要 / 指标一行 / 时效说明 */
+    tooltip(item) {
+        const lines = [];
+        if (item.rel) lines.push(item.rel);
+        if (item.title && item.title !== item.name) lines.push(item.title);
+        if (item.summary) { lines.push(""); lines.push(item.summary); }
+        const bits = [];
+        if (item.status) bits.push(STATUS_LABEL[item.status]);
+        if (item.visibility) bits.push(STATUS_LABEL[item.visibility]);
+        if (item.depth != null) bits.push("深度 " + item.depth);
+        if (item.tokens) bits.push(item.tokens + " 字");
+        if (item.freshness) bits.push("时效 " + (FRESH_LABEL[item.freshness] || item.freshness));
+        if (item.verified) bits.push("验证 " + fmtDate(item.verified));
+        if (item.updated) bits.push("更新 " + fmtDate(item.updated));
+        if (bits.length) { lines.push(""); lines.push(bits.join(" · ")); }
+        if (item.freshNote) lines.push(item.freshNote);
+        return lines.join("\n");
     }
 
     toggleFolder(node) {
@@ -686,7 +844,10 @@ class FinderPanel {
         this.rows = [];
         this.active = 0;
         if (!results.length) {
-            this.body.createDiv({ cls: "qf-empty", text: "没有匹配。试试拼音首字母（fxdl）、/分类 或 #标签" });
+            this.body.createDiv({
+                cls: "qf-empty",
+                text: "没有匹配。试试拼音首字母（fxdl）、/分类、#标签，或 @undone / @unopen / @过时 / @深40 / @长",
+            });
             return;
         }
         for (const r of results) {
@@ -713,14 +874,27 @@ class FinderPanel {
 
         const meta = main.createDiv({ cls: "qf-meta" });
         if (r.reason) meta.createSpan({ cls: "qf-badge", text: r.reason });
-        if (it.dirRel) meta.createSpan({ cls: "qf-dir", text: it.dirRel });
-        if (!this.compact && it.title && it.titleLower !== it.nameLower) {
-            meta.createSpan({ cls: "qf-title", text: "· " + it.title });
+        /* 状态类徽标先出现：窄栏里被挤断时，丢的是路径和标签而不是这些。
+         * 窄栏不写「未完成」——左边红点已经表达了，省下的宽度留给路径。 */
+        if (it.status === "undone" && !this.compact) meta.createSpan({ cls: "qf-badge is-undone", text: "未完成" });
+        if (it.visibility === "unopen") meta.createSpan({ cls: "qf-badge is-private", text: "私密" });
+        if (it.freshness === "stale" || it.freshness === "old") {
+            meta.createSpan({ cls: "qf-badge is-" + it.freshness, text: FRESH_LABEL[it.freshness] });
         }
+        if (it.depth != null && !this.compact) meta.createSpan({ cls: "qf-num", text: "深度" + it.depth });
+        if (it.tokens) {
+            meta.createSpan({
+                cls: "qf-num",
+                text: it.tokens >= 1000 ? (it.tokens / 1000).toFixed(1) + "k字" : it.tokens + "字",
+            });
+        }
+        if (it.dirRel) meta.createSpan({ cls: "qf-dir", text: it.dirRel });
         if (!this.compact && it.tags.length) {
             for (const t of it.tags.slice(0, 3)) meta.createSpan({ cls: "qf-tag", text: "#" + t });
         }
+        if (!this.compact && it.summary) main.createDiv({ cls: "qf-summary", text: it.summary });
 
+        row.title = this.tooltip(it);
         row.addEventListener("click", (e) => {
             this.focus();
             this.openItem(it, e);
@@ -961,11 +1135,22 @@ class QuickFindSettingTab extends obsidian_1.PluginSettingTab {
 
         new obsidian_1.Setting(containerEl)
             .setName("显示状态灯")
-            .setDesc("在笔记名左侧显示 status 字段对应的颜色点（完成 / 未完成 / 公开 / 私密）。")
+            .setDesc("笔记名左侧的颜色点，只表示进度：绿 = done，红 = undone。公开性与时效走右侧的行尾标记。")
             .addToggle((t) => t
                 .setValue(this.plugin.settings.showStatusDot !== false)
                 .onChange(async (v) => {
                     this.plugin.settings.showStatusDot = v;
+                    await this.plugin.saveSettings();
+                    this.plugin.refreshViews();
+                }));
+
+        new obsidian_1.Setting(containerEl)
+            .setName("显示元数据标记")
+            .setDesc("笔记行尾的小标记：灰色方块 = 私密（visibility: unopen），黄色空心圈 = AI 判定部分过时 / 主体过时。")
+            .addToggle((t) => t
+                .setValue(this.plugin.settings.showMetaFlags !== false)
+                .onChange(async (v) => {
+                    this.plugin.settings.showMetaFlags = v;
                     await this.plugin.saveSettings();
                     this.plugin.refreshViews();
                 }));
@@ -1122,3 +1307,6 @@ class QuickFindPlugin extends obsidian_1.Plugin {
 }
 
 module.exports = QuickFindPlugin;
+/* 供离线测试与预览脚本复用（Obsidian 只用上面的类，不看这个） */
+module.exports.FinderPanel = FinderPanel;
+module.exports.QuickFindIndex = QuickFindIndex;
