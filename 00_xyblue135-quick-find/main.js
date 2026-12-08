@@ -21,7 +21,8 @@ const DEFAULT_SETTINGS = {
     ribbonIcon: false,          // 不往最左边那根竖条加图标
     defaultExpandDepth: 1,      // 首次展开到第几层
     showStatusDot: true,
-    showMetaFlags: true,        // 行尾标记私密 / 过时（5px 圆点）
+    showMetaFlags: true,        // 行尾标记：时效文字 + 私密方块
+    showFreshAll: true,         // true = 每行都显示可用/部分可用/不可用；false = 只显示需要处理的
     expandedDirs: null,         // null = 未初始化，按 defaultExpandDepth 展开
 };
 
@@ -157,7 +158,8 @@ const DONE_KEYS = ["done", "undone"];
 const VIS_KEYS = ["open", "unopen"];
 const STATUS_KEYS = DONE_KEYS.concat(VIS_KEYS);   // 兼容旧引用
 const STATUS_LABEL = { done: "完成", undone: "未完成", open: "公开", unopen: "私密" };
-const FRESH_LABEL = { fresh: "仍可用", stale: "部分过时", old: "主体过时" };
+/* 时效三档：2026-12-08 起 frontmatter 里就是纯文本，不再带灯 */
+const FRESH_LABEL = { fresh: "可用", stale: "部分可用", old: "不可用" };
 
 /* frontmatter 的时间是 17 位 yyyyMMddHHmmssSSS 字符串（updated / AI_last_verified） */
 function parseStamp(v) {
@@ -178,16 +180,19 @@ function fmtDate(ms) {
     return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
 }
 
-/* AI_freshness 是「🟢 仍可用」这类带灯文本（全库 629/116 两种），去灯归一化成三档。
- * 同时兼容没有 emoji 的纯文本，避免上游插件改格式后又对不上。 */
+/* AI_freshness 归一化成三档：可用 / 部分可用 / 不可用。
+ * 2026-12-08 起库里是纯文本；旧笔记可能还留着「🟢 仍可用」这类带灯写法，一并兼容。
+ * 注意「不可用」含子串「可用」，所以语义档必须先判，不能靠 includes。 */
 function normalizeFreshness(v) {
-    const s = String(v == null ? "" : v);
-    if (/🔴/.test(s)) return "old";
-    if (/🟡/.test(s)) return "stale";
-    if (/🟢/.test(s)) return "fresh";
-    if (/主体过时|高度过时|严重过时/.test(s)) return "old";
-    if (/部分过时|局部过时/.test(s)) return "stale";
-    if (/仍可用|仍然可用|未过时/.test(s)) return "fresh";
+    const s = String(v == null ? "" : v).trim();
+    if (!s) return "";
+    if (s === "不可用") return "old";
+    if (s === "部分可用") return "stale";
+    if (s === "可用") return "fresh";
+    /* 旧格式兜底 */
+    if (/🔴/.test(s) || /主体过时|高度过时|严重过时|不可用/.test(s)) return "old";
+    if (/🟡/.test(s) || /部分过时|局部过时|部分可用/.test(s)) return "stale";
+    if (/🟢/.test(s) || /仍可用|仍然可用|未过时/.test(s)) return "fresh";
     return "";
 }
 
@@ -319,7 +324,9 @@ class QuickFindIndex {
                 if (v === "public" || v === "pub") { out.vis.push("open"); continue; }
                 if (v === "过时" || v === "stale") { out.flags.push({ type: "fresh", any: ["stale", "old"] }); continue; }
                 if (v === "旧" || v === "old") { out.flags.push({ type: "fresh", any: ["old"] }); continue; }
-                if (v === "新" || v === "fresh") { out.flags.push({ type: "fresh", any: ["fresh"] }); continue; }
+                if (v === "新" || v === "fresh" || v === "可用") { out.flags.push({ type: "fresh", any: ["fresh"] }); continue; }
+                if (v === "部分可用" || v === "part") { out.flags.push({ type: "fresh", any: ["stale"] }); continue; }
+                if (v === "不可用" || v === "unusable") { out.flags.push({ type: "fresh", any: ["old"] }); continue; }
                 if (v === "空" || v === "empty" || v === "stub") { out.flags.push({ type: "size", max: 100 }); continue; }
                 if (v === "短" || v === "short") { out.flags.push({ type: "size", max: 800 }); continue; }
                 if ((m = /^(?:深|deep)(\d+)$/.exec(v))) { out.flags.push({ type: "depth", min: +m[1] }); continue; }
@@ -794,7 +801,9 @@ class FinderPanel {
         return row;
     }
 
-    /* 行尾小标记：5px 圆点，几乎不占宽度（窄栏里名字仍能显示 240px 以上） */
+    /* 行尾：时效文字（可用 / 部分可用 / 不可用）+ 私密灰方块。
+     * 时效改成文字是因为三档的语义要靠字看，圆点分不出「部分」和「完全」。
+     * 只显示需要处理的（stale / old）可以关掉 showFreshAll。 */
     flagDots(parent, item) {
         if (this.settings.showMetaFlags === false) return;
         if (item.visibility === "unopen") {
@@ -802,11 +811,12 @@ class FinderPanel {
             d.dataset.flag = "private";
             d.title = "私密 · visibility: unopen";
         }
-        if (item.freshness === "stale" || item.freshness === "old") {
-            const d = parent.createSpan({ cls: "qf-flag" });
-            d.dataset.flag = item.freshness;
-            d.title = "时效 · " + (FRESH_LABEL[item.freshness] || item.freshness);
-        }
+        if (!item.freshness) return;
+        if (item.freshness === "fresh" && this.settings.showFreshAll === false) return;
+        const label = parent.createSpan({ cls: "qf-fresh" });
+        label.dataset.fresh = item.freshness;
+        label.setText(FRESH_LABEL[item.freshness]);
+        label.title = "AI_freshness: " + FRESH_LABEL[item.freshness];
     }
 
     /* 悬停详情：路径 / AI 标题 / 摘要 / 指标一行 / 时效说明 */
@@ -878,8 +888,8 @@ class FinderPanel {
          * 窄栏不写「未完成」——左边红点已经表达了，省下的宽度留给路径。 */
         if (it.status === "undone" && !this.compact) meta.createSpan({ cls: "qf-badge is-undone", text: "未完成" });
         if (it.visibility === "unopen") meta.createSpan({ cls: "qf-badge is-private", text: "私密" });
-        if (it.freshness === "stale" || it.freshness === "old") {
-            meta.createSpan({ cls: "qf-badge is-" + it.freshness, text: FRESH_LABEL[it.freshness] });
+        if (it.freshness && (it.freshness !== "fresh" || this.settings.showFreshAll !== false)) {
+            meta.createSpan({ cls: "qf-badge qf-badge-fresh is-" + it.freshness, text: FRESH_LABEL[it.freshness] });
         }
         if (it.depth != null && !this.compact) meta.createSpan({ cls: "qf-num", text: "深度" + it.depth });
         if (it.tokens) {
@@ -1146,11 +1156,22 @@ class QuickFindSettingTab extends obsidian_1.PluginSettingTab {
 
         new obsidian_1.Setting(containerEl)
             .setName("显示元数据标记")
-            .setDesc("笔记行尾的小标记：灰色方块 = 私密（visibility: unopen），黄色空心圈 = AI 判定部分过时 / 主体过时。")
+            .setDesc("笔记行尾：灰色方块 = 私密（visibility: unopen），右侧文字 = AI_freshness 时效（可用 / 部分可用 / 不可用）。")
             .addToggle((t) => t
                 .setValue(this.plugin.settings.showMetaFlags !== false)
                 .onChange(async (v) => {
                     this.plugin.settings.showMetaFlags = v;
+                    await this.plugin.saveSettings();
+                    this.plugin.refreshViews();
+                }));
+
+        new obsidian_1.Setting(containerEl)
+            .setName("时效标签全部显示")
+            .setDesc("打开时每行都写「可用」，一眼看全；关闭后只在「部分可用 / 不可用」时显示，版面更安静。")
+            .addToggle((t) => t
+                .setValue(this.plugin.settings.showFreshAll !== false)
+                .onChange(async (v) => {
+                    this.plugin.settings.showFreshAll = v;
                     await this.plugin.saveSettings();
                     this.plugin.refreshViews();
                 }));
@@ -1307,6 +1328,8 @@ class QuickFindPlugin extends obsidian_1.Plugin {
 }
 
 module.exports = QuickFindPlugin;
-/* 供离线测试与预览脚本复用（Obsidian 只用上面的类，不看这个） */
+/* 供离线测试与预览脚本复用（Obsidian 只用上面的类，不看这些） */
 module.exports.FinderPanel = FinderPanel;
 module.exports.QuickFindIndex = QuickFindIndex;
+module.exports.normalizeFreshness = normalizeFreshness;
+module.exports.FRESH_LABEL = FRESH_LABEL;

@@ -285,21 +285,54 @@
     border-radius: 50%;
 }
 
-/* 私密 = 灰色实心方块（持续属性，靠形状和「过时」的圆点分开） */
+/* 私密 = 灰色实心方块（持续属性，和时效文字分开） */
 .qf-panel .qf-flag[data-flag="private"] {
     border-radius: 1px;
     background: var(--text-faint);
     opacity: 0.8;
 }
 
-/* 过时 = 彩色空心圈（需要处理的动作项） */
-.qf-panel .qf-flag[data-flag="stale"] {
-    background: transparent;
-    box-shadow: inset 0 0 0 1.5px var(--color-yellow, #c08a00);
+/* ---------- 时效文字（可用 / 部分可用 / 不可用） ---------- */
+
+/* 三档要靠字看，圆点分不出「部分」和「完全」，所以这里是文字而非小圆点。
+ * 描边用 background-primary 做四向外描边，浅色主题下成白边、深色下成暗边，
+ * 视觉上像贴纸，且不占额外宽度。 */
+.qf-panel .qf-fresh {
+    flex: 0 0 auto;
+    margin-left: 6px;
+    padding-right: 2px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.2px;
+    line-height: 1.5;
+    white-space: nowrap;
 }
 
-.qf-panel .qf-flag[data-flag="old"] {
-    background: var(--color-orange, #d96a00);
+.qf-panel .qf-fresh[data-fresh="fresh"] {
+    color: var(--color-green, #22a06b);
+    text-shadow:
+        0.8px 0 0 var(--background-primary),
+        -0.8px 0 0 var(--background-primary),
+        0 0.8px 0 var(--background-primary),
+        0 -0.8px 0 var(--background-primary);
+}
+
+.qf-panel .qf-fresh[data-fresh="stale"] {
+    color: var(--color-yellow, #d19a00);
+    text-shadow:
+        0.8px 0 0 var(--background-primary),
+        -0.8px 0 0 var(--background-primary),
+        0 0.8px 0 var(--background-primary),
+        0 -0.8px 0 var(--background-primary);
+}
+
+.qf-panel .qf-fresh[data-fresh="old"] {
+    color: var(--color-red, #e5484d);
+    text-shadow:
+        0.8px 0 0 var(--background-primary),
+        -0.8px 0 0 var(--background-primary),
+        0 0.8px 0 var(--background-primary),
+        0 -0.8px 0 var(--background-primary);
 }
 
 /* 搜索结果里的文字徽标 */
@@ -321,6 +354,12 @@
 .qf-panel .qf-badge.is-old {
     color: var(--color-orange, #c25a00);
     background: rgba(217, 106, 0, 0.16);
+}
+
+/* 搜索结果里的时效徽标：可用 = 绿字，弱化到不抢眼 */
+.qf-panel .qf-badge.qf-badge-fresh.is-fresh {
+    color: var(--color-green, #2ea043);
+    background: rgba(46, 160, 67, 0.12);
 }
 
 .qf-panel .qf-num {

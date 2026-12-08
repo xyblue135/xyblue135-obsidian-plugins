@@ -376,6 +376,61 @@ function ok(name, cond, detail) {
             !!someItem && tip.indexOf(someItem.summary) >= 0 && /深度 \d+/.test(tip) && /字/.test(tip),
             tip.split("\n").length + " 行");
 
+        /* ---- 时效三档：纯文本、文字标签、三档都可查 ---- */
+        const FRESH_LABEL = QuickFindPlugin.FRESH_LABEL;
+        const normalizeFreshness = QuickFindPlugin.normalizeFreshness;
+
+        ok("三档文案已改为纯文本",
+            FRESH_LABEL.fresh === "可用" && FRESH_LABEL.stale === "部分可用" && FRESH_LABEL.old === "不可用",
+            JSON.stringify(FRESH_LABEL));
+
+        // 归一化：新纯文本 + 旧带灯写法 + 空值 + 易混子串（「不可用」含「可用」）
+        const normCase = [
+            ["可用", "fresh"], ["部分可用", "stale"], ["不可用", "old"],
+            ["🟢 仍可用", "fresh"], ["🟡 部分过时", "stale"], ["🔴 主体过时", "old"],
+            ["", ""], ["  ", ""],
+        ];
+        const normBad = normCase.filter((c) => normalizeFreshness(c[0]) !== c[1]);
+        ok("归一化兼容新旧写法且「不可用」不被误判为可用", normBad.length === 0,
+            normBad.map((c) => JSON.stringify(c[0]) + "≠" + c[1]).join(", ") || normCase.length + " 种全对");
+
+        // 全库分布：三档取值合法、合计等于索引数
+        const tiers = { fresh: 0, stale: 0, old: 0, none: 0 };
+        for (const it of all) tiers[it.freshness || "none"]++;
+        ok("全库时效三档取值合法",
+            tiers.fresh + tiers.stale + tiers.old + tiers.none === all.length,
+            `可用 ${tiers.fresh} / 部分可用 ${tiers.stale} / 不可用 ${tiers.old} / 空 ${tiers.none}`);
+
+        // 树行：每篇有时效的笔记右端都有文字标签，且文案只在三档里
+        // 注意 rows 项是 { kind, node, el }，item 挂在 node 上
+        const noteRowEls = panel.rows.filter((r) => r.kind === "note");
+        const freshEls = [];
+        for (const r of noteRowEls) {
+            const el2 = r.el.children.find((c) => c.hasClass("qf-fresh"));
+            if (el2) freshEls.push(el2);
+        }
+        const labelsOk = freshEls.every((e) => ["可用", "部分可用", "不可用"].indexOf(e.textContent) >= 0);
+        const withFresh = noteRowEls.filter((r) => r.node.item && r.node.item.freshness).length;
+        ok("树里有时效的笔记都带文字标签", freshEls.length === withFresh && labelsOk,
+            freshEls.length + " / " + withFresh + " 行");
+        ok("时效标签用文字而非小圆点",
+            freshEls.length > 0 && freshEls.every((e) => e.hasClass("qf-fresh") && !e.hasClass("qf-flag")),
+            "旧 qf-flag 已不再承担时效");
+
+        // 三档各自可查
+        const byTier = {
+            fresh: idx.search("@可用"),
+            stale: idx.search("@部分可用"),
+            old: idx.search("@不可用"),
+        };
+        ok("@可用 只返回可用", byTier.fresh.length > 0 && byTier.fresh.every((r) => r.item.freshness === "fresh"),
+            byTier.fresh.length + " 条");
+        ok("@部分可用 只返回部分可用", byTier.stale.length > 0 && byTier.stale.every((r) => r.item.freshness === "stale"),
+            byTier.stale.length + " 条");
+        ok("@不可用 不误伤可用 / 部分可用",
+            byTier.old.every((r) => r.item.freshness === "old"),
+            byTier.old.length + " 条");
+
         console.log("    私密 " + unopenRes.length + " / 过时 " + stale.length +
             " / 深度>=50 " + deep.length + " / 空壳 " + emptyRes.length + " / 带标记行 " + flagged.length);
     }

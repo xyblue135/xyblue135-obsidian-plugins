@@ -336,7 +336,9 @@ function buildData(app, settings, linkage) {
     eachNote(tree, (m) => {
         stAll++; stTok += m.v;
         if (m.s.indexOf("undone") >= 0) stTodo++;
-        if (m.f.indexOf("过时") >= 0) stStale++;
+        /* AI_freshness 现在是纯文本三档「可用 / 部分可用 / 不可用」，
+         * 旧数据是「🟢 仍可用 / 🟡 部分过时 / 🔴 主体过时」，两种都认。 */
+        if (/部分可用|不可用|过时/.test(m.f)) stStale++;
     });
     return {
         full: full, tagNotes: tagNotes,
@@ -524,7 +526,7 @@ class NavView extends obsidian_1.ItemView {
             '<span class="xy-nav-chip">文章 ' + s.all + '</span>' +
             '<span class="xy-nav-chip">总 Token ' + fmtWan(s.tok) + '</span>' +
             '<span class="xy-nav-chip">未完成 ' + s.todo + '</span>' +
-            '<span class="xy-nav-chip">部分过时 ' + s.stale + '</span>' +
+            '<span class="xy-nav-chip">需复核 ' + s.stale + '</span>' +
             '<span class="xy-nav-chip">技能簇 ' + this.data.skill.clusters.length + '</span>';
     }
 

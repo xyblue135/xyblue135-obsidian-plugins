@@ -1458,7 +1458,12 @@ class AISearchModal extends Modal {
       }
       const fresh = String(vfm.AI_freshness || '').trim();
       if (fresh) {
-        const chip2 = el('span', 'xyais-chip xyais-light-chip', fresh.slice(0, 2));
+        // AI_freshness 现在是纯文本三档（可用 / 部分可用 / 不可用），旧数据带灯（🟢 仍可用…）
+        const short = /不可用|主体过时/.test(fresh) ? '不可用'
+          : /部分可用|部分过时/.test(fresh) ? '部分'
+          : /可用|仍可用/.test(fresh) ? '可用'
+          : fresh.slice(0, 2);
+        const chip2 = el('span', 'xyais-chip xyais-light-chip', short);
         chip2.title = `AI_freshness: ${fresh}`;
         main.appendChild(chip2);
       }

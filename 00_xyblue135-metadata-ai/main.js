@@ -486,10 +486,10 @@ const DEFAULT_AI_TITLE_HARNESS = `语言：中文。
 const DEFAULT_FRESHNESS_HARNESS = `语言：中文。
 用途：评估本笔记的技术时效性，生成 AI_freshness（快速结论）与 AI_freshness_note（时效性说明）；AI_last_verified 由插件自动写入本地时间戳，不需要模型输出。
 形式：严格按以下两段输出纯文本，不要 Markdown、代码块或额外解释。
-第一行：以下三个值三选一，原样输出，不加任何其他文字：
-🟢 仍可用
-🟡 部分过时
-🔴 主体过时
+第一行：以下三个值三选一，原样输出，不加任何其他文字、不要 emoji 或圆点：
+可用
+部分可用
+不可用
 第二行起：时效性说明，不超过 150 字，依次覆盖三点：
 1) 主线内容与方法论现在是否仍然成立；
 2) 具体哪些点已过时：版本、API、平台规则、默认行为的变化，并给出现在正确的做法；
@@ -569,7 +569,7 @@ const FORMAT_CHECK_TARGETS = {
   technical_depth: "AI_technical_depth 值的字符串形式",
   take: "AI_take 的原始字符串（多行块标量按原样，含换行）",
   qa: "AI_qa 的原始字符串（多行块标量按原样，含换行）",
-  freshness: "AI_freshness 的原始字符串（三选一：🟢 仍可用 / 🟡 部分过时 / 🔴 主体过时）",
+  freshness: "AI_freshness 的原始字符串（三选一：可用 / 部分可用 / 不可用，纯文本不带灯）",
   freshness_note: "AI_freshness_note 的原始字符串（多行块标量按原样，含换行）",
   last_verified: "AI_last_verified 的原始字符串（17 位时间戳 YYYYMMDDhhmmssSSS）",
   status: "status 的原始字符串（done / undone，灯由 docs-logo 渲染，值里不带灯）",
@@ -663,8 +663,8 @@ const DEFAULT_FORMAT_CHECKS = {
     enabled: true,
     rules: [
       "# 校验目标：AI_freshness 原始字符串",
-      "# 必须是三选一(🟢 仍可用 / 🟡 部分过时 / 🔴 主体过时),整行精确匹配",
-      "/^🟢 仍可用$|^🟡 部分过时$|^🔴 主体过时$/",
+      "# 必须是三选一(可用 / 部分可用 / 不可用),整行精确匹配,值里不带 emoji",
+      "/^可用$|^部分可用$|^不可用$/",
     ].join("\n"),
   },
   freshness_note: {
@@ -4162,9 +4162,9 @@ module.exports = class AiMetadataPlugin extends Plugin {
     const firstIdx = lines.findIndex((line) => line.trim() !== "");
     if (firstIdx < 0) throw new Error("AI 返回了空 AI_freshness");
     const first = lines[firstIdx].trim();
-    const verdicts = ["🟢 仍可用", "🟡 部分过时", "🔴 主体过时"];
+    const verdicts = ["可用", "部分可用", "不可用"];
     if (!verdicts.includes(first)) {
-      throw new Error(`AI_freshness 第一行必须是三选一（🟢 仍可用 / 🟡 部分过时 / 🔴 主体过时），实际是：${first.slice(0, 40)}`);
+      throw new Error(`AI_freshness 第一行必须是三选一（可用 / 部分可用 / 不可用），实际是：${first.slice(0, 40)}`);
     }
     const note = lines.slice(firstIdx + 1).join("\n").trim();
     if (!note) throw new Error("AI 返回了空 AI_freshness_note");
