@@ -672,6 +672,13 @@ class QuickFindIndex {
 
 const VIEW_TYPE = "xyblue135-quick-find-view";
 
+/* 层级缩进：每层 14px，第一层左边留 6px。
+ * 缩进不再写进 padding-left，而是由行首一根固定宽度的「竖线栏」(.qf-rails) 撑出来 ——
+ * 栏里按 14px 铺一张竖线网格，正好落在每层折叠箭头的中线上。
+ * 于是一支展开的分支从上往下能连出一根贯穿的竖线，谁套着谁一眼看得出来。 */
+const INDENT_STEP = 14;
+const INDENT_BASE = 6;
+
 class FinderPanel {
     constructor(host) {
         this.app = host.app;
@@ -682,6 +689,7 @@ class FinderPanel {
         this.active = 0;
         this.rows = [];
         this.chips = [];
+        this.tailRows = [];               // 目录组的收口行（不在 rows 里，键盘选不到）
         this.expanded = null;
         this.filter = null;              // 当前筛选（null = 没筛，整棵树）
         this.destroyed = false;
@@ -747,6 +755,7 @@ class FinderPanel {
     destroy() {
         this.destroyed = true;
         this.rows = [];
+        this.tailRows = [];
         this.expanded = null;
         if (this._saveTimer) window.clearTimeout(this._saveTimer);
     }
@@ -1004,6 +1013,7 @@ class FinderPanel {
 
         this.body.empty();
         this.rows = [];
+        this.tailRows = [];
         this.renderHitbar();
 
         if (this.filter && !this.filter.total) {
@@ -1015,7 +1025,7 @@ class FinderPanel {
         }
 
         this.active = 0;
-        this.renderChildren(tree, 0);
+        this.renderChildren(tree);
         if (!this.rows.length) {
             this.body.createDiv({
                 cls: "qf-empty",
@@ -1111,22 +1121,46 @@ class FinderPanel {
         }
     }
 
-    renderChildren(node, depth) {
+    renderChildren(node) {
+        const f = this.filter;
+        for (const child of this.visibleKids(node)) {
+            if (child.type === "folder") {
+                this.rows.push({ kind: "folder", node: child, el: this.folderRow(child) });
+                if (!this.isOpen(child)) continue;
+                this.renderChildren(child);
+                /* 收口线：展开的目录里还有子目录时，在尾巴上补一行细线。
+                 * 没有它，几支展开的分支会连成一片 —— 看不出上一组到哪儿结束。
+                 * 目录里只有笔记时不画：短清单本身就有边界，多一条线反而是噪音。 */
+                if (this.visibleKids(child).some((c) => c.type === "folder")) this.tailRow(child);
+            } else {
+                const r = f ? f.matched.get(child.item.path) : null;
+                this.rows.push({ kind: "note", node: child, el: this.noteRow(child, r && r.charPos), result: r || null });
+            }
+        }
+    }
+
+    /* 这一层实际要显示的子节点：筛选态下先剪枝，再按 ~排序 排同层笔记 */
+    visibleKids(node) {
         const f = this.filter;
         let kids = node.children;
         if (f) {
             kids = kids.filter((c) => (c.type === "folder" ? f.counts.has(c.relPath) : f.matched.has(c.item.path)));
             if (f.sorter) kids = this.sortBySorter(kids, f.sorter);
         }
-        for (const child of kids) {
-            if (child.type === "folder") {
-                this.rows.push({ kind: "folder", node: child, el: this.folderRow(child, depth) });
-                if (this.isOpen(child)) this.renderChildren(child, depth + 1);
-            } else {
-                const r = f ? f.matched.get(child.item.path) : null;
-                this.rows.push({ kind: "note", node: child, el: this.noteRow(child, depth, r && r.charPos), result: r || null });
-            }
-        }
+        return kids;
+    }
+
+    /* 竖线栏宽度：第 1 层没有祖先，0；第 n 层留 n-1 段，每段 14px */
+    railWidth(depth) {
+        return Math.max(0, depth - 1) * INDENT_STEP;
+    }
+
+    /* 行首竖线栏。宽度写内联样式（层数不同宽度不同），线本身由 CSS 的
+     * repeating 背景画，一张网格贴片宽 14px、线落在 +7px（箭头中线）。 */
+    railsEl(row, depth) {
+        const rails = row.createDiv({ cls: "qf-rails" });
+        rails.style.width = this.railWidth(depth) + "px";
+        return rails;
     }
 
     /* 用户在条件里写了 ~深度 / ~篇幅 / ~时间 / ~名称 时，同层笔记照那个排；
@@ -1141,11 +1175,16 @@ class FinderPanel {
         });
     }
 
-    folderRow(node, depth) {
+    folderRow(node) {
         const f = this.filter;
+        const depth = Math.max(0, node.depth || 0);
         const row = this.body.createDiv({ cls: "qf-row qf-folder" });
-        row.style.paddingLeft = (6 + Math.max(0, depth - 1) * 13) + "px";
+        /* 缩进按节点自己的层级算。以前传的是父层深度，顶层与二层目录都落到 6px，
+         * 一展开多层就全贴左，看着像同一层。 */
+        row.style.paddingLeft = INDENT_BASE + "px";
+        this.railsEl(row, depth);
         if (f) row.addClass("is-hit");
+        if (depth === 1) row.addClass("is-top");
         const tw = row.createSpan({ cls: "qf-twist" });
         try { obsidian_1.setIcon(tw, this.isOpen(node) ? "chevron-down" : "chevron-right"); } catch (e) { }
         row.createSpan({ cls: "qf-wname", text: node.name });
@@ -1169,11 +1208,35 @@ class FinderPanel {
         return row;
     }
 
-    noteRow(node, depth, charPos) {
+    /* 收口行：目录组末尾的一条细线，从该目录的箭头中线往右拉到面板边缘，
+     * 和贯穿下来的竖线拼成「└」。只占 9px 高，且不进 this.rows ——
+     * 键盘上下选择、is-active 高亮都不会停在它上面。 */
+    tailRow(node) {
+        const depth = Math.max(0, node.depth || 0);
+        const row = this.body.createDiv({ cls: "qf-tail" });
+        row.style.paddingLeft = INDENT_BASE + "px";
+        /* 多留 8px：让目录自己那一层的竖线也画进这一行，才能和横线接上 */
+        const rails = row.createDiv({ cls: "qf-rails" });
+        rails.style.width = (this.railWidth(depth) + 8) + "px";
+        row.createDiv({ cls: "qf-tail-line" });
+        this.tailRows.push(row);
+        return row;
+    }
+
+    noteRow(node, charPos) {
         const item = node.item;
+        const depth = Math.max(0, node.depth || 0);
         const row = this.body.createDiv({ cls: "qf-row qf-note" });
-        row.style.paddingLeft = (6 + Math.max(0, depth - 1) * 13 + 15) + "px";
-        if (this.settings.showStatusDot !== false) {
+        row.style.paddingLeft = INDENT_BASE + "px";
+        this.railsEl(row, depth);
+        /* 名字的左起点要和同层目录行对齐：目录是「箭头 14 + 间距 6」= 20px。
+         * 笔记这边是「空档 + 间距 + 状态灯 7 + 间距」，中间每个相邻元素都吃一次 6px 的
+         * flex 间距，所以空档只补差额 —— 有灯补 1px（1+6+7+6=20），没灯补 14px（14+6=20）。 */
+        const dotOn = this.settings.showStatusDot !== false;
+        const nameOffset = 20;
+        const pad = row.createSpan({ cls: "qf-note-pad" });
+        pad.style.width = (nameOffset - 6 - (dotOn ? 13 : 0)) + "px";
+        if (dotOn) {
             row.addClass("has-dot");
             const dot = row.createSpan({ cls: "qf-dot" });
             if (item.status) {
@@ -1191,7 +1254,7 @@ class FinderPanel {
         const name = row.createSpan({ cls: "qf-wname" });
         name.innerHTML = highlightName(item.name, charPos && charPos.length ? charPos : null);
         this.flagDots(row, item);
-        this.detailLine(row, item);
+        this.detailLine(row, item, this.railWidth(depth) + nameOffset);
         row.title = this.tooltip(item);
         row.addEventListener("click", (e) => {
             this.focus();
@@ -1239,7 +1302,9 @@ class FinderPanel {
         return out;
     }
 
-    detailLine(parent, item) {
+    /* indentPx = 名字从行首内容区起算的偏移（竖线栏 + 状态灯），
+     * 第二行靠它和第一行的名字左对齐 —— 层级越深，这里越大。 */
+    detailLine(parent, item, indentPx) {
         const parts = this.detailParts(item);
         if (!parts.length) return null;
         /* 只开了「更新时间」时，一个日期不值得单独占一行，直接挂在第一行末尾 */
@@ -1250,6 +1315,7 @@ class FinderPanel {
         }
         parent.addClass("has-detail");
         const box = parent.createDiv({ cls: "qf-detail", title: parts.map((p) => p.text).join("  ·  ") });
+        if (indentPx) box.style.paddingLeft = indentPx + "px";
         for (const p of parts) box.createSpan({ cls: p.cls, text: p.text });
         return box;
     }

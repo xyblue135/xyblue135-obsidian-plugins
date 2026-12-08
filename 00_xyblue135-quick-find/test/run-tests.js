@@ -261,8 +261,11 @@ function ok(name, cond, detail) {
 
     const panel = leaf.view && leaf.view.panel;
     ok("面板已挂载且渲染出行", !!panel && panel.rows.length > 0, panel ? panel.rows.length + " 行" : "未挂载");
-    ok("DOM 行数与 rows 一致", !!panel && panel.body.children.length === panel.rows.length,
-        panel ? panel.body.children.length + " vs " + panel.rows.length : "-");
+    /* 正文里的 div = 可交互行 + 目录组的收口行（收口行不在 rows 里，键盘选不到） */
+    const bodyCount = (p) => p.body.children.length;
+    const rowCount = (p) => p.rows.length + p.tailRows.length;
+    ok("DOM 行数与 rows 一致（含收口行）", !!panel && bodyCount(panel) === rowCount(panel),
+        panel ? bodyCount(panel) + " vs " + panel.rows.length + "+" + panel.tailRows.length : "-");
     ok("首屏默认不渲染全部（按层数展开）", !!panel && panel.rows.length < folders + notes,
         panel ? panel.rows.length + " / " + (folders + notes) : "-");
     ok("首屏有选中项", !!panel && panel.rows.filter((r) => r.el.hasClass("is-active")).length === 1);
@@ -308,7 +311,7 @@ function ok(name, cond, detail) {
         const noteRowsF = rows.filter((r) => r.kind === "note");
         const folderRowsF = rows.filter((r) => r.kind === "folder");
         ok("输入条件后仍是目录树（mode=filter，DOM 一行对一行）",
-            panel.mode === "filter" && !!panel.filter && panel.body.children.length === rows.length,
+            panel.mode === "filter" && !!panel.filter && bodyCount(panel) === rowCount(panel),
             noteRowsF.length + " 篇 / " + folderRowsF.length + " 个目录行");
         ok("命中笔记的上级目录全部保留（能看出在哪个分类下）",
             noteRowsF.length > 0 && ancestryOk(rows),
@@ -425,6 +428,152 @@ function ok(name, cond, detail) {
             panel.rows.every((r) => r.kind === "folder" &&
                 r.el.children.some((c) => c.hasClass("qf-wcount") && c.hasClass("is-hit"))),
             panel.rows.length + " 行");
+        panel.input.value = "";
+        panel.render();
+    }
+
+    /* ---- 9d. 多层级展开：缩进跟着层级长、竖线连成一根、展开数不受限、组尾有收口线 ---- */
+    console.log("\n=== 9d. 多层级展开的层级感 ===");
+    {
+        const railsOf = (r) => {
+            const el = r.el.children.find((c) => c.hasClass("qf-rails"));
+            return el ? parseInt(el.style.width || "0", 10) : -1;
+        };
+        const nodeByPath = (p) => {
+            let hit = null;
+            (function walk(n) { if (n.relPath === p) hit = n; (n.children || []).forEach(walk); })(tree);
+            return hit;
+        };
+        const rowOf = (node) => panel.rows.find((r) => r.node === node);
+
+        panel.input.value = "";
+        panel.expandAll(false);
+        const topsAll = panel.rows.filter((r) => r.kind === "folder");
+        ok("全折叠时只剩顶层分类", topsAll.length > 0 && topsAll.every((r) => r.node.depth === 1),
+            topsAll.length + " 个顶层");
+
+        /* 缩进：以前 folderRow 拿到的是「父层深度」，顶层与二层目录都算成 6px，
+         * 一展开多层全贴左，看着像同一层。现在按节点自己的 depth 算。 */
+        const d1 = topsAll[0];
+        ok("顶层目录的竖线栏为 0（它没有祖先）", railsOf(d1) === 0, railsOf(d1) + "px");
+        d1.el.dispatch("click");
+        const inTop = panel.rows.filter((r) => r.node.parent === d1.node);
+        const subFolder = inTop.find((r) => r.kind === "folder");
+        ok("第二层目录比第一层多缩进一格（14px）",
+            !!subFolder && railsOf(subFolder) - railsOf(rowOf(d1.node)) === 14,
+            railsOf(rowOf(d1.node)) + " -> " + (subFolder ? railsOf(subFolder) : "-"));
+
+        if (subFolder) {
+            subFolder.el.dispatch("click");
+            const deeper = panel.rows.filter((r) => r.node.parent === subFolder.node && r.kind === "folder")[0];
+            if (deeper) {
+                ok("第三层目录再多一格（28px）", railsOf(deeper) === 28, railsOf(deeper) + "px");
+            }
+            /* 同一层里目录和笔记必须从同一列起笔，否则笔记看着像掉了一级 */
+            const byDepth = new Map();
+            for (const r of panel.rows) {
+                const d = r.node.depth;
+                if (!byDepth.has(d)) byDepth.set(d, []);
+                byDepth.get(d).push(r);
+            }
+            let mixed = null;
+            for (const [d, list] of byDepth) {
+                if (list.some((r) => r.kind === "folder") && list.some((r) => r.kind === "note")) { mixed = list; break; }
+            }
+            ok("同一层里目录与笔记的竖线栏一样宽（名字同列）",
+                !!mixed && new Set(mixed.map(railsOf)).size === 1,
+                mixed ? "第 " + mixed[0].node.depth + " 层 " + mixed.length + " 行全为 " + railsOf(mixed[0]) + "px" : "无同层混排样本");
+            /* 名字的实际左起点（padding + 竖线栏 + 中间那些元素 + 每段 6px 间距）：
+             * 目录 = 6 + rails + 14(箭头) + 6
+             * 笔记 = 6 + rails + pad + 6 + 7(状态灯) + 6
+             * 两者必须相等，否则笔记看着像比同层目录掉了一级。
+             * 箭头 14px、状态灯 7px 是 CSS 里的宽度，这里按类名补上。 */
+            const widthOf = (c) => {
+                if (c.hasClass("qf-note-pad")) return parseInt(c.style.width || "0", 10);
+                if (c.hasClass("qf-twist")) return 14;
+                if (c.hasClass("qf-dot")) return 7;
+                return 0;
+            };
+            const nameStart = (r) => {
+                let x = 6 + railsOf(r), items = 0;
+                for (const c of r.el.children) {
+                    if (c.hasClass("qf-rails")) continue;
+                    if (c.hasClass("qf-wname")) break;
+                    x += widthOf(c);
+                    items++;
+                }
+                return x + items * 6;
+            };
+            const folderStarts = new Set();
+            const noteStarts = new Set();
+            for (const r of panel.rows) {
+                (r.kind === "folder" ? folderStarts : noteStarts).add(r.node.depth + ":" + nameStart(r));
+            }
+            ok("同层目录名与笔记名从同一列开始",
+                noteStarts.size > 0 && [...noteStarts].every((s) => folderStarts.has(s)),
+                "目录 " + [...folderStarts].join(" ") + " / 笔记 " + [...noteStarts].join(" "));
+            const notePad = mixed && mixed.find((r) => r.kind === "note").el.children.find((c) => c.hasClass("qf-note-pad"));
+            ok("笔记行用空档把名字推到目录名字那一列", !!notePad && notePad.style.width === "1px",
+                notePad ? notePad.style.width + "（6px 间距已占 6，只补 1）" : "缺 qf-note-pad");
+        }
+
+        /* 想展开几个就展开几个：连开三个顶层分类 */
+        panel.expandAll(false);
+        const wanted = panel.rows.filter((r) => r.kind === "folder" && r.node.children.length).slice(0, 3).map((r) => r.node);
+        for (const node of wanted) {
+            const row = rowOf(node);
+            if (row) row.el.dispatch("click");     // 每次点击都重绘，必须重新找行
+        }
+        ok("能同时展开多个目录（不是只留一个）",
+            wanted.length === 3 && wanted.every((n) => panel.isExpanded(n.relPath)),
+            wanted.filter((n) => panel.isExpanded(n.relPath)).map((n) => n.name).join(" + "));
+        ok("几个分支的子节点同时在树上",
+            wanted.every((n) => {
+                const row = rowOf(n);
+                return !!row && panel.rows.some((r) => r.node.parent === n);
+            }),
+            panel.rows.length + " 行");
+
+        /* 收口行：展开且「里面有子目录」的目录，尾巴上补一条线 */
+        const withSub = wanted.find((n) => n.children.some((c) => c.type === "folder"));
+        ok("含子目录的展开目录有收口行", !!withSub && panel.tailRows.length > 0,
+            panel.tailRows.length + " 条");
+        /* 只含笔记的目录：在已渲染的折叠行里找一个，展开它，收口行不该增加 */
+        const noteOnlyRow = panel.rows.find((r) => r.kind === "folder" && !panel.isExpanded(r.node.relPath) &&
+            r.node.children.length && r.node.children.every((c) => c.type === "note"));
+        if (noteOnlyRow) {
+            const before = panel.tailRows.length;
+            noteOnlyRow.el.dispatch("click");
+            ok("只含笔记的目录不画收口线（短清单本身就有边界）",
+                panel.isExpanded(noteOnlyRow.node.relPath) && panel.tailRows.length === before,
+                before + " -> " + panel.tailRows.length + " 条（" + noteOnlyRow.node.name + "）");
+        } else {
+            ok("只含笔记的目录不画收口线（短清单本身就有边界）", false, "没找到纯笔记目录");
+        }
+        const tailDepthOk = panel.tailRows.every((el) => {
+            const w = parseInt((el.children.find((c) => c.hasClass("qf-rails")) || { style: {} }).style.width || "0", 10);
+            return w >= 8 && (w - 8) % 14 === 0;
+        });
+        ok("收口线从所在目录的箭头处起笔（缩进随层级）", tailDepthOk, "宽度都是 (层-1)*14+8");
+        ok("收口行不进 rows（键盘上下选不到它）",
+            panel.tailRows.length > 0 &&
+            panel.rows.every((r) => r.kind === "folder" || r.kind === "note"),
+            panel.rows.length + " 行可选中 / " + panel.tailRows.length + " 行只是分隔线");
+        ok("收口行不参与 is-active 高亮",
+            panel.tailRows.every((el) => !el.hasClass("is-active")),
+            "无高亮");
+
+        panel.expandAll(false);
+        ok("全部折叠后收口行也跟着消失", panel.tailRows.length === 0, panel.tailRows.length + " 条");
+
+        /* 筛选态同样有收口线：剪枝后的分支也要能分清到哪儿结束 */
+        panel.input.value = "@undone";
+        panel.render();
+        panel.expandAll(true);
+        const fSub = panel.rows.filter((r) => r.kind === "folder" &&
+            panel.visibleKids(r.node).some((c) => c.type === "folder"));
+        ok("筛选态展开后也有收口行", fSub.length > 0 && panel.tailRows.length > 0,
+            fSub.length + " 个含子目录的命中目录 / " + panel.tailRows.length + " 条线");
         panel.input.value = "";
         panel.render();
     }

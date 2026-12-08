@@ -307,6 +307,57 @@
     color: var(--text-normal);
 }
 
+/* 顶层大分类（面板里最外一层）：名字略收紧，和里面那几层区分开 */
+.qf-panel .qf-folder.is-top .qf-wname {
+    letter-spacing: 0.2px;
+}
+
+/* ---------- 层级竖线（每行行首那段网格） ---------- */
+
+/* 宽度由 JS 按层级写内联样式，这里是那张「14px 一格、格内左边缘 1px 线」的贴片。
+ * 线落在 +7px 上 = 该层折叠箭头的中线，于是上下行的线能连成一根。
+ * 一支展开的分支因此有一根贯穿的竖线，缩进再深也不会看错层。 */
+.qf-panel .qf-rails {
+    flex: 0 0 auto;
+    align-self: stretch;
+    width: 0;
+    /* 行有 2px 上下内边距，负外边距把这 2px 也盖住 ——
+     * 否则相邻两行之间会各断一格，竖线看起来像虚线。 */
+    margin-top: -2px;
+    margin-bottom: -2px;
+    pointer-events: none;
+    background-image: linear-gradient(to right,
+        var(--background-modifier-border) 0,
+        var(--background-modifier-border) 1px,
+        transparent 1px);
+    background-size: 14px 100%;
+    background-position: 7px 0;
+    background-repeat: repeat-x;
+}
+
+/* ---------- 目录组的收口行 ---------- */
+
+/* 展开的目录里还有子目录时，在它的子节点后面补这一行：
+ * 一条从该目录箭头中线拉到右边的细线，和竖线拼成 └，把这一组「关上」。
+ * 只占 9px、不吃点击、不进 rows —— 它是分隔符，不是节点。 */
+.qf-panel .qf-tail {
+    display: flex;
+    align-items: center;
+    height: 9px;
+    min-height: 9px;
+    padding: 0 8px 0 0;
+    pointer-events: none;
+    user-select: none;
+}
+
+.qf-panel .qf-tail-line {
+    flex: 1 1 auto;
+    height: 0;
+    /* -1px：和竖线的最后一像素咬合，避免拐角处断一格 */
+    margin-left: -1px;
+    border-top: 1px solid var(--background-modifier-border);
+}
+
 .qf-panel .qf-twist {
     display: flex;
     align-items: center;
@@ -381,6 +432,12 @@
 }
 
 /* ---------- 状态灯 ---------- */
+
+/* 笔记名前的空档：让笔记名和同层目录名从同一列开始（目录那边是 14px 箭头） */
+.qf-panel .qf-note-pad {
+    flex: 0 0 auto;
+    height: 1px;
+}
 
 .qf-panel .qf-dot {
     flex: 0 0 auto;
@@ -484,10 +541,11 @@
     font-variant-numeric: tabular-nums;
 }
 
-/* 和第一行的名字左对齐（躲开 7px 状态灯 + 6px gap） */
+/* 第二行和第一行的名字左对齐：偏移量 = 竖线栏宽度 + 状态灯，由 JS 写内联 padding。
+ * 以前写死 13px，层级一深就错位（竖线栏已经把名字推右了）。 */
 .qf-panel .qf-row.has-dot .qf-detail {
-    width: calc(100% - 13px);
-    margin-left: 13px;
+    width: 100%;
+    box-sizing: border-box;
 }
 
 /* ---------- 时效文字（可用 / 部分可用 / 不可用） ---------- */
