@@ -9,33 +9,57 @@ const path = require("path");
 
 const VAULT_ROOT = "D:\\2document\\obsidian_data";
 
-/* 极简 frontmatter 解析：只取冒号分隔的 key: value 与 - 开头数组项 */
+/* 极简 frontmatter 解析：取值风格尽量贴近 YAML / Obsidian 的 metadataCache。
+ * 必须支持块标量（AI_qa: |- 这类多行文本），否则格式校验会把 752 篇的问答判成「结构不对」——
+ * 那只是替身没解析出来，不是数据有问题。 */
 function parseFrontmatter(text) {
     if (!text.startsWith("---")) return {};
-    const end = text.indexOf("\n---", 3);
-    if (end < 0) return {};
-    const block = text.slice(3, end).split(/\r?\n/);
+    const m = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text);
+    if (!m) return {};
+    const lines = m[1].split(/\r?\n/);
     const fm = {};
-    let currentKey = null;
-    for (const raw of block) {
-        const line = raw.replace(/\s+$/, "");
-        if (!line.trim()) continue;
-        const m = /^([A-Za-z0-9_\u4e00-\u9fa5]+)\s*:\s*(.*)$/.exec(line);
-        if (m && !/^\s*-/.test(line)) {
-            currentKey = m[1];
-            const v = m[2].trim();
-            if (v === "") fm[currentKey] = [];
-            else if (v.startsWith("[") && v.endsWith("]")) {
-                fm[currentKey] = v.slice(1, -1).split(",").map((s) => s.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
-            } else {
-                fm[currentKey] = v.replace(/^["']|["']$/g, "");
+    const unquote = (s) => {
+        const v = s.trim();
+        if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+            return v.slice(1, -1);
+        }
+        if (v === "[]") return [];
+        if (v === "" || v === "~" || v === "null") return null;
+        return v;
+    };
+    let i = 0;
+    while (i < lines.length) {
+        const line = lines[i];
+        if (!line.trim() || /^\s*#/.test(line)) { i++; continue; }
+        const km = /^([A-Za-z0-9_\u4e00-\u9fa5-]+)\s*:(.*)$/.exec(line);
+        if (!km) { i++; continue; }
+        const key = km[1];
+        const rest = km[2];
+        i++;
+        /* 块标量：| 或 > （带 +- 修饰符），内容取到第一个不缩进的非空行为止 */
+        if (/^\s*[|>][+-]?\s*$/.test(rest)) {
+            const buf = [];
+            while (i < lines.length && (lines[i] === "" || /^\s/.test(lines[i]))) {
+                buf.push(lines[i]);
+                i++;
             }
+            const indent = buf.reduce((min, l) => (l.trim() ? Math.min(min, l.match(/^\s*/)[0].length) : min), 99);
+            fm[key] = buf.map((l) => l.slice(Math.min(indent, l.length))).join("\n").replace(/\s+$/, "");
             continue;
         }
-        if (/^\s*-/.test(line) && currentKey) {
-            if (!Array.isArray(fm[currentKey])) fm[currentKey] = [];
-            fm[currentKey].push(line.replace(/^\s*-\s*/, "").trim().replace(/^["']|["']$/g, ""));
+        /* 空值 + 后面跟 "- " 行 = 数组 */
+        if (!rest.trim()) {
+            const arr = [];
+            let j = i;
+            while (j < lines.length && /^\s*-\s+/.test(lines[j])) {
+                arr.push(unquote(lines[j].replace(/^\s*-\s+/, "")));
+                j++;
+            }
+            if (arr.length) { fm[key] = arr; i = j; continue; }
+            fm[key] = null;          // 「键:」= YAML 空值，和 Obsidian 一致
+            continue;
         }
+        fm[key] = unquote(rest);
     }
     return fm;
 }
@@ -90,7 +114,38 @@ class FakeVault {
     }
     on() { return {}; }
     off() { return {}; }
-    getAbstractFileByPath(p) { return this.getMarkdownFiles().find((f) => f.path === p) || null; }
+    getAbstractFileByPath(p) {
+        const file = this.getMarkdownFiles().find((f) => f.path === p);
+        if (file) return file;
+        /* 目录也要能查（删除笔记是删整个文章目录，不是删 .md） */
+        try {
+            if (fs.statSync(path.join(VAULT_ROOT, p)).isDirectory()) return { path: p, _dir: true };
+        } catch (e) { }
+        return null;
+    }
+    /* getFiles = 全部文件（含非 md / fu_jian 附件），删除确认框靠它统计数量 */
+    getFiles() {
+        const out = [];
+        (function rec(dir) {
+            let ents;
+            try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return; }
+            for (const e of ents) {
+                const abs = path.join(dir, e.name);
+                if (e.isDirectory()) {
+                    if (e.name === ".git") continue;
+                    rec(abs);
+                } else {
+                    out.push({
+                        path: abs.slice(VAULT_ROOT.length + 1).replace(/\\/g, "/"),
+                        extension: path.extname(e.name).replace(/^\./, ""),
+                    });
+                }
+            }
+        })(path.join(VAULT_ROOT, this.rootFolder));
+        return out;
+    }
+    /* trash：测试里只记录「删了谁」，不真删 */
+    async trash(target) { (this.trashed = this.trashed || []).push(target.path); return true; }
     _fmFor(file) {
         if (!this._fm.has(file.path)) {
             let text = "";
@@ -228,6 +283,27 @@ class Setting {
     setName() { return this; }
     setDesc() { return this; }
     addText(cb) { cb({ setPlaceholder() { return this; }, setValue() { return this; }, onChange() { return this; } }); return this; }
+    /* textarea 替身：setValue/onChange 之外，插件还会读 inputEl.rows / readOnly */
+    addTextArea(cb) {
+        cb({
+            setPlaceholder() { return this; },
+            setValue(v) { this._v = v; return this; },
+            onChange() { return this; },
+            inputEl: { rows: 0, readOnly: false },
+        });
+        return this;
+    }
+    addButton(cb) {
+        const b = {
+            _text: "", _cta: false,
+            setButtonText(t) { this._text = t; return this; },
+            setCta() { this._cta = true; return this; },
+            onClick(fn) { this._fn = fn; return this; },
+        };
+        cb(b);
+        (Setting.buttons = Setting.buttons || []).push(b);
+        return this;
+    }
     addSlider(cb) { cb({ setLimits() { return this; }, setValue() { return this; }, setDynamicTooltip() { return this; }, onChange() { return this; } }); return this; }
     addToggle(cb) { cb({ setValue() { return this; }, onChange() { return this; } }); return this; }
 }

@@ -1227,7 +1227,14 @@ module.exports = class AiMetadataPlugin extends Plugin {
     this.refreshStatusBar();
 
     this.addSettingTab(new AiMetadataSettingTab(this.app, this));
-    this.addRibbonIcon("tags", "AI 元数据 · 待更新面板", () => this.openPendingNotesDashboard()).addClass("xyblue135-ribbon", "xyblue135-ai");
+    /* 2026-12-09：原来这个图标打开「待更新元数据面板」，面板已下线，
+       改成打开本插件设置（看 API 配置 / 各字段提示词），别让图标点了没反应。 */
+    this.addRibbonIcon("tags", "AI 元数据 · 设置", () => {
+      try {
+        this.app.setting.open();
+        this.app.setting.openTabById("00_xyblue135-metadata-ai");
+      } catch (e) { /* 老版本没有 setting 入口就当没点 */ }
+    }).addClass("xyblue135-ribbon", "xyblue135-ai");
 
     this.addCommand({
       id: "generate-summary",
@@ -1296,68 +1303,9 @@ module.exports = class AiMetadataPlugin extends Plugin {
       name: "为当前 00_docs 笔记生成全部 AI 元数据（10 个字段）",
       callback: () => void this.generateForActiveFile("all"),
     });
-    this.addCommand({
-      id: "open-pending-notes-dashboard",
-      name: "打开待更新元数据笔记面板",
-      callback: () => this.openPendingNotesDashboard(),
-    });
-    this.addCommand({
-      id: "open-format-inspection",
-      name: "格式巡检：手动巡检一次（正则校验 AI 元数据格式）",
-      callback: () => this.openFormatInspection(),
-    });
-    this.addCommand({
-      id: "open-freshness-recheck",
-      name: "时效复检：对照 GitHub 仓库活动与核验时间",
-      callback: () => this.openFreshnessRecheck(),
-    });
-    this.armPeriodicInspection();
-    this.addCommand({
-      id: "open-metadata-gap",
-      name: "缺失元数据补全 / 顺序修正：巡检一次",
-      callback: () => this.openMetadataGap(),
-    });
-
-    /* ── 模板骨架（1.30 由原 00_xyblue135-docs-template 并入）──
-       命令 id 沿用原插件的 audit-current-note / audit-whitelist-notes 语义，
-       只是换到本插件命名空间下。 */
-    this.addCommand({
-      id: "template-audit-current-note",
-      name: "模板补全：审查并补全当前笔记的模板字段",
-      checkCallback: (checking) => {
-        const file = this.app.workspace.getActiveFile();
-        const eligible = !!(file && String(file.extension || "").toLowerCase() === "md" && this.isInTemplateScope(file));
-        if (!eligible) return false;
-        if (!checking) void this.auditTemplateAndFill(file, { notify: true });
-        return true;
-      },
-    });
-    this.addCommand({
-      id: "template-audit-whitelist-notes",
-      name: "模板补全：审查并补全白名单内全部笔记",
-      callback: () => { void this.runBulkTemplateAudit(); },
-    });
-
-    // 新建 / 移入白名单目录的笔记：延迟一拍补齐缺失字段（给 Obsidian 一点时间完成写入与索引）。
-    this.registerEvent(this.app.vault.on("create", (file) => {
-      if (this.settings.templateAuditOnCreate !== true) return;
-      if (!(file instanceof TFile)) return;
-      if (String(file.extension || "").toLowerCase() !== "md") return;
-      if (!this.isInTemplateScope(file)) return;
-      this.scheduleTemplateAudit(file);
-    }));
-    this.registerEvent(this.app.vault.on("rename", (file, oldPath) => {
-      if (!(file instanceof TFile)) return;
-      if (String(file.extension || "").toLowerCase() !== "md") return;
-      if (this.templateAudits && this.templateAudits.has(file)) {
-        this.scheduleTemplateAudit(file);
-        return;
-      }
-      if (this.settings.templateAuditOnCreate === true && this.isInTemplateScope(file)) {
-        if (!oldPath || !this.isInTemplateScope({ path: oldPath })) this.scheduleTemplateAudit(file);
-      }
-    }));
-
+    /* 2026-12-09：模板骨架、格式校验、缺失补全、待更新面板、时效复检全部下线
+       —— 这些「元数据管理」职责已由 00_xyblue135-files-diy 接管（模板 + 格式校验 + token 统计 + @缺元/@格式 筛选）。
+       本插件今后只负责一件事：调 AI 把 10 个 AI_ 字段生成出来。 */
     this.app.workspace.onLayoutReady(() => {
       this.layoutReady = true;
       this.startObserver();
@@ -5814,60 +5762,9 @@ class AiMetadataSettingTab extends PluginSettingTab {
         new TagCaseCleanupModal(this.app, this.plugin).open();
       }));
 
-    containerEl.createEl("h3", { text: "模板骨架（新建笔记自动补字段）" });
-    containerEl.createEl("p", {
-      cls: "setting-item-description",
-      text: "这是「一篇笔记该有哪些 frontmatter 字段」的唯一定义处。新建或移入作用目录的 .md 会自动补齐这里列出、而笔记里缺失的字段；"
-        + "已有字段的值与顺序一律不动，只追加缺失项。纯静态操作，不调用 AI、不改正文。",
-    });
-    new Setting(containerEl)
-      .setName("Frontmatter 模板")
-      .setDesc("写成 --- 包裹的 YAML 块。支持变量：{{folder}} {{filename}} {{path}} {{datetime}} {{date}} {{time}} {{timestamp}}。改完可点下方「审查并补全白名单内全部笔记」给历史笔记补齐。")
-      .addTextArea((area) => {
-        area.inputEl.rows = 16;
-        area.inputEl.style.width = "100%";
-        area.inputEl.style.fontFamily = "var(--font-monospace)";
-        area.setValue(this.plugin.settings.templateNote || "");
-        area.onChange(async (value) => {
-          this.plugin.settings.templateNote = value;
-          await this.plugin.saveAllData();
-        });
-      })
-      .addExtraButton((button) => button.setIcon("rotate-ccw").setTooltip("恢复默认模板")
-        .onClick(async () => {
-          this.plugin.settings.templateNote = DEFAULT_TEMPLATE_TEXT;
-          await this.plugin.saveAllData();
-          this.display();
-        }));
-    new Setting(containerEl)
-      .setName("作用目录")
-      .setDesc("只处理这些目录下的 .md（含子目录）。多个目录用逗号或换行分隔；留空 = 整个仓库。")
-      .addText((text) => text
-        .setPlaceholder("my_blog/00_docs")
-        .setValue(this.plugin.settings.templateAuditFolders || "")
-        .onChange(async (value) => {
-          this.plugin.settings.templateAuditFolders = value;
-          await this.plugin.saveAllData();
-        }));
-    new Setting(containerEl)
-      .setName("新建笔记时自动补全")
-      .setDesc("关闭后只能手动跑命令补全。观察到的笔记正在输入时会自动顺延，不覆盖你正在写的内容。")
-      .addToggle((toggle) => toggle
-        .setValue(this.plugin.settings.templateAuditOnCreate !== false)
-        .onChange(async (value) => {
-          this.plugin.settings.templateAuditOnCreate = value;
-          await this.plugin.saveAllData();
-        }));
-    new Setting(containerEl)
-      .setName("补全延迟（毫秒）")
-      .setDesc("新建笔记后等多久再审查，给 Obsidian 留出写入与索引的时间。默认 1500。")
-      .addText((text) => text
-        .setValue(String(this.plugin.settings.templateAuditDelayMs ?? 1500))
-        .onChange(async (value) => {
-          const parsed = Number(value);
-          this.plugin.settings.templateAuditDelayMs = Number.isFinite(parsed) && parsed >= 300 ? parsed : 1500;
-          await this.plugin.saveAllData();
-        }));
+    /* 2026-12-09：「模板骨架」整块下线。
+       frontmatter 模板现在由 files-diy 负责（右键新建时按 14 键模板落盘），
+       两个插件各存一份模板只会互相打架，所以这里不再提供。 */
 
     containerEl.createEl("h3", { text: "界面状态" });
     new Setting(containerEl)
@@ -5890,58 +5787,9 @@ class AiMetadataSettingTab extends PluginSettingTab {
         this.display();
       }));
 
-    new Setting(containerEl)
-      .setName("待更新笔记 / 文件夹识别")
-      .setDesc("打开 Obsidian 式可展开目录树：逐层展开 00_docs 子文件夹，在目标文件夹右侧直接点击“识别”，并查看具体 Markdown、缺失字段和正文预览。识别会包含该文件夹的子文件夹。")
-      .addButton((button) => button.setCta().setButtonText("打开文件夹树").onClick(() => {
-        this.plugin.openPendingNotesDashboard();
-      }));
-
-    new Setting(containerEl)
-      .setName("定期巡检（小时）")
-      .setDesc("每隔 N 小时后台跑一次 14 键格式巡检并弹 Notice 摘要；0 = 关闭，最小 0.1。改动立即生效")
-      .addText((t) => t.setValue(String(this.plugin.settings.autoInspectionHours ?? 0)).onChange(async (v) => {
-        const n = Number(v);
-        this.plugin.settings.autoInspectionHours = Number.isFinite(n) && n >= 0.1 ? n : 0;
-        await this.plugin.saveAllData();
-        this.plugin.armPeriodicInspection();
-      }));
-    new Setting(containerEl)
-      .setName("格式巡检（手动一次）")
-      .setDesc("扫描白名单目录（开启 status 校验时只含 status: done 的文章）里各 AI 字段的格式，列出「有内容但正则不通过 / 空值 / 字段缺失」的项。"
-        + "每条可单独勾选后逐项 AI 修复（每次只重新生成那一个字段），修完立刻做一次二次验证；不会定期自动运行，也不会重复重跑，仍不通过的留给人工检查。")
-      .addButton((button) => button.setCta().setButtonText("打开格式巡检").onClick(() => {
-        this.plugin.openFormatInspection();
-      }));
-
-    // ---------- 缺失元数据补全 / 顺序修正（子模块） ----------
-    new Setting(containerEl)
-      .setName("缺失元数据补全 / 顺序修正")
-      .setDesc("只管「存不存在」与「顺序对不对」（格式是否合规用上面的「格式巡检」）。"
-        + "巡检会列出缺失/为空的 AI 字段，以及 AI 字段顺序与下面「元数据顺序」不一致的文章；"
-        + "处理时逐篇先摆正顺序 → 只重新生成缺的字段 → 再摆一次顺序 → 做一次二次验证（不重复运行）。非 AI 字段一律不动。")
-      .addButton((button) => button.setCta().setButtonText("打开补全面板").onClick(() => {
-        this.plugin.openMetadataGap();
-      }));
-
-    new Setting(containerEl)
-      .setName("元数据顺序（每行一个字段）")
-      .setDesc("一行一个 frontmatter 键，默认 10 个 AI 字段（含时效性三键 AI_last_verified / AI_freshness / AI_freshness_note）。补全时会按这个顺序插入缺失字段，顺序巡检也按它判断对错。"
-        + "只影响 AI_ 开头的字段（status / visibility / updated / token_count 等键不会被动）。")
-      .setClass("ai-metadata-setting-stacked")
-      .addTextArea((area) => {
-        area.inputEl.rows = 8;
-        area.inputEl.addClass("ai-metadata-harness-textarea");
-        area.setValue(this.plugin.settings.metadataKeyOrder).onChange(async (value) => {
-          this.plugin.settings.metadataKeyOrder = value;
-          this.plugin.scheduleStateSave(400);
-        });
-      })
-      .addButton((button) => button.setButtonText("恢复默认顺序").onClick(async () => {
-        this.plugin.settings.metadataKeyOrder = DEFAULT_METADATA_KEY_ORDER;
-        await this.plugin.saveAllData();
-        this.display();
-      }));
+    /* 2026-12-09：「待更新笔记 / 文件夹识别」「定期巡检」「格式巡检」「缺失元数据补全 / 顺序修正」
+       「元数据顺序」这五项设置整块下线 —— 对应的命令已经删掉，留着开关也按不动。
+       它们的能力现在在 files-diy 里：@缺元 / @格式 / @缺键 三个筛选 + 「元数据格式校验」命令。 */
 
     // ---------- 日志与报错（独立分组：下拉栏里的「日志与报错」） ----------
     containerEl.createEl("h3", { text: "日志与报错" });
@@ -6174,13 +6022,9 @@ class AiMetadataSettingTab extends PluginSettingTab {
         }
       }));
 
-    // ---------- 各 AI 模块的格式校验配置（纯本地正则，与上面的提示词分开存放） ----------
-    // 这些设置项集中在这里创建，但 decorateSettingsPanel() + _groupKeyForNode()
-    // 会把它们分别归入各自 AI 模块的分组卡片，所以 UI 上仍出现在对应模块下面。
-    containerEl.createEl("h3", { text: "格式校验（正则）" });
-    ["summary_short", "summary_long", "tags", "technical_depth", "take", "qa", "ai_title", "freshness", "freshness_note", "last_verified",
-      "status", "visibility", "updated", "token_count"]
-      .forEach((kind) => this.addFormatCheckSetting(containerEl, kind));
+    // ---------- 2026-12-09：格式校验设置整块下线 ----------
+    // 14 键正则校验已经搬进 files-diy（「元数据格式校验」命令 + @格式 / @缺键 筛选），
+    // 这里再存一份规则只会两边不一致，所以不再渲染这些设置项。
 
     this.decorateSettingsPanel(containerEl);
   }

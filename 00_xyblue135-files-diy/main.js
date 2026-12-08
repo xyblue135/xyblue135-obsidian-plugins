@@ -49,6 +49,17 @@ const DEFAULT_SETTINGS = {
     showUpdated: false,         // updated 时间戳
     staleDays: 90,              // 筛「未完成」时，超过这么多天没更新算搁置（原待完成工作台的阈值）
     expandedDirs: null,         // null = 未初始化，按 defaultExpandDepth 展开
+
+    /* ---- Token 统计（2026-12-09 由 char-count-updater 并入） ----
+     * 只写已存在的 token_count 键（模板里本来就有），不新建任何字段。
+     * 口径与原插件完全一致：正文字符数（去掉 frontmatter、CRLF 折成 LF）× 统一倍率 0.55，
+     * 或中英分拆。保持一致的原因：库里 766 篇的历史值都是这套算的，换口径等于全库值跳变。 */
+    tokenCountEnabled: true,
+    tokenDebounceMs: 5000,      // 停止编辑多久后重算
+    tokenSplitMode: false,      // false = 统一倍率；true = 中英分拆
+    tokenUnifiedFactor: 0.55,
+    tokenCnFactor: 0.5,
+    tokenEnFactor: 0.25,
 };
 
 /* ---------------- 拼音表 ---------------- */
@@ -192,6 +203,7 @@ const PRESETS = [
     { label: "未完成", token: "@undone", hint: "status: undone" },
     { label: "私密", token: "@unopen", hint: "visibility: unopen（树里整行 30% 透明度）" },
     { label: "缺元", token: "@缺元", hint: "AI_title / AI_tags / AI_technical_depth / AI_summary_short 缺任一项" },
+    { label: "格式", token: "@格式", hint: "14 键里有值不合规（纯本地正则，不调用 AI）" },
     { label: "需复核", token: "@过时", hint: "AI_freshness: 部分可用 + 不可用" },
     { label: "空壳", token: "@空", hint: "token_count < 100" },
     { label: "长篇", token: "@长2000", hint: "token_count >= 2000" },
@@ -279,22 +291,34 @@ function newNotePath(folder, name) {
     return (f ? f + "/" : "") + n + "/" + n + ".md";
 }
 
-/* 只写 5 个工作流键：AI_* 十键交给 metadata-ai 生成，不在这里编假值。
- * 换行用 CRLF —— 库里正文都是 CRLF，混进 LF 会让 diff 整篇变动。 */
+/* 新建笔记的 frontmatter 模板：14 键。
+ * 2026-12-09 起模板由 files-diy 自己维护（原 docs-template / metadata-ai 的「模板补全」职责）：
+ * 4 个工作流键 + 10 个 AI 键。AI 键一律留空（YAML null），等 AI 生成逐个填；
+ * 空值写成「键:」而不是「键: []」——空数组在 Obsidian 属性面板里显示成空白行、
+ * List 编辑器里还容易点出多余项，标量空值最省事。
+ * 不再写 created：库里时间口径统一用 updated（17 位时间戳），多一个 created 只会两边打架。 */
+const NOTE_TEMPLATE_KEYS = [
+    "status: undone",
+    "visibility: unopen",
+    "updated: {{timestamp}}",
+    "token_count: 0",
+    "AI_last_verified:",
+    "AI_title:",
+    "AI_tags:",
+    "AI_freshness:",
+    "AI_technical_depth:",
+    "AI_freshness_note:",
+    "AI_summary_short:",
+    "AI_summary_long:",
+    "AI_take:",
+    "AI_qa:",
+];
+
+/* 换行用 CRLF —— 库里正文都是 CRLF，混进 LF 会让 diff 整篇变动。 */
 function newNoteContent(name, now) {
     const s = stamp17(now);
-    return [
-        "---",
-        "status: undone",
-        "visibility: unopen",
-        "created: " + s,
-        "updated: " + s,
-        "token_count: 0",
-        "---",
-        "",
-        "# " + sanitizeNoteName(name),
-        "",
-    ].join("\r\n");
+    const lines = NOTE_TEMPLATE_KEYS.map((l) => l.replace("{{timestamp}}", s));
+    return ["---"].concat(lines, ["---", "", "# " + sanitizeNoteName(name), ""]).join("\r\n");
 }
 
 /* 元数据缺项（原 undone-workbench 的「完成清单」核心）：只查四件最影响检索的事 */
@@ -328,6 +352,186 @@ function missingMeta(item) {
     });
 }
 
+/* ---------------- 元数据格式校验（原 metadata-ai 的「格式巡检」并入） ----------------
+ * 目的：把「老元数据管理插件」的职责收到这一个插件里——建模板、校验格式、算 token。
+ * 纯本地、纯正则：不调用 AI、不写盘、不改数据，只报告。
+ * 三档结论：
+ *   missing 键根本不存在 / empty 键在但值是空 / fail 值不合规 / warn 值合规但超长
+ * 超长单独一档（warn），因为「摘要写了 135 字」不等于「格式坏了」，
+ * 混在一起会让用户以为数据大面积出错。 */
+
+/* 14 键：4 个工作流键 + 10 个 AI 键，顺序与新建笔记模板一致 */
+const FORMAT_KEYS = [
+    "status", "visibility", "updated", "token_count",
+    "AI_last_verified", "AI_title", "AI_tags", "AI_freshness", "AI_technical_depth",
+    "AI_freshness_note", "AI_summary_short", "AI_summary_long", "AI_take", "AI_qa",
+];
+
+/* 值是数组时按「每项一行」拼成文本再校验 —— 和 metadata-ai 的「格式校验目标」一致：
+ * AI_tags 是数组，其余都是标量（多行块标量按原样保留换行）。 */
+function asFormatText(v) {
+    if (v == null) return "";
+    if (Array.isArray(v)) return v.map((x) => String(x == null ? "" : x).trim()).filter(Boolean).join("\n");
+    return String(v);
+}
+
+function isBlankValue(v) {
+    if (v == null) return true;
+    if (Array.isArray(v)) return v.filter((x) => String(x == null ? "" : x).trim()).length === 0;
+    return String(v).trim() === "";
+}
+
+/* check 返回空串 = 合规，返回文案 = 不合规；warn 只在合规时才看 */
+const FORMAT_RULES = {
+    status: {
+        target: "done / undone",
+        check: (t) => (/^(done|undone)$/.test(t) ? "" : "只能是 done 或 undone"),
+    },
+    visibility: {
+        target: "open / unopen",
+        check: (t) => (/^(open|unopen)$/.test(t) ? "" : "只能是 open 或 unopen"),
+    },
+    updated: {
+        target: "17 位时间戳",
+        check: (t) => (/^\d{17}$/.test(t) ? "" : "要 17 位 yyyyMMddHHmmssSSS"),
+    },
+    token_count: {
+        target: "非负整数",
+        check: (t) => (/^\d+$/.test(t) ? "" : "要非负整数"),
+    },
+    AI_last_verified: {
+        target: "17 位时间戳",
+        check: (t) => (/^\d{17}$/.test(t) ? "" : "要 17 位 yyyyMMddHHmmssSSS"),
+    },
+    AI_title: {
+        target: "单行《A》《B》",
+        /* 单行非空即可：不强制《》包裹，否则和用户自己的标题写法冲突，会系统性误报 */
+        check: (t) => (t.indexOf("\n") < 0 ? "" : "必须单行，多个标题用《》相邻拼接"),
+    },
+    AI_tags: {
+        target: "1~7 个标签",
+        check: (t) => {
+            const n = t ? t.split("\n").filter((x) => x.trim()).length : 0;
+            if (n < 1) return "至少 1 个标签";
+            if (n > 7) return "最多 7 个，现在 " + n + " 个";
+            return "";
+        },
+    },
+    AI_freshness: {
+        target: "可用 / 部分可用 / 不可用",
+        /* 「仍可用」是库里的历史写法，一并认；带 🟢🔴🟡 的一律算错（灯由面板自己画） */
+        check: (t) => (/^(可用|部分可用|不可用|仍可用)$/.test(t) ? "" : "只能是 可用 / 部分可用 / 不可用，且不带灯"),
+    },
+    AI_technical_depth: {
+        target: "0~100 的整数",
+        check: (t) => (/^(100|[1-9]?\d)$/.test(t) ? "" : "要 0~100 的整数"),
+    },
+    AI_freshness_note: {
+        target: "≤300 字",
+        warn: (t) => (t.length > 300 ? "超过 300 字（" + t.length + "）" : ""),
+    },
+    AI_summary_short: {
+        target: "≤100 字",
+        warn: (t) => (t.length > 100 ? "超过 100 字（" + t.length + "）" : ""),
+    },
+    AI_summary_long: {
+        target: "≤300 字",
+        warn: (t) => (t.length > 300 ? "超过 300 字（" + t.length + "）" : ""),
+    },
+    AI_take: {
+        target: "≤200 字",
+        warn: (t) => (t.length > 200 ? "超过 200 字（" + t.length + "）" : ""),
+    },
+    AI_qa: {
+        target: "专家: / 答:",
+        /* 库里 745 篇都是「专家:\n问题\n\n答:\n回答」，不认 Q:/A: 那种写法 */
+        check: (t) => (/^专家[:：]/.test(t) && /^答[:：]/m.test(t) ? "" : "结构要「专家: 问题」+ 一行「答: 回答」"),
+    },
+};
+
+/* frontmatter 对象 -> { missing, empty, fail, warn } */
+function formatIssues(fm) {
+    const src = fm || {};
+    const out = { missing: [], empty: [], fail: [], warn: [] };
+    for (const key of FORMAT_KEYS) {
+        if (!Object.prototype.hasOwnProperty.call(src, key)) {
+            out.missing.push(key);
+            continue;
+        }
+        const raw = src[key];
+        if (isBlankValue(raw)) {
+            out.empty.push(key);
+            continue;
+        }
+        const rule = FORMAT_RULES[key];
+        if (!rule) continue;
+        const text = asFormatText(raw);
+        const why = rule.check ? rule.check(text) : "";
+        if (why) {
+            out.fail.push({ key, why });
+            continue;
+        }
+        const warn = rule.warn ? rule.warn(text) : "";
+        if (warn) out.warn.push({ key, why: warn });
+    }
+    return out;
+}
+
+/* 有没有「真问题」：缺键 / 空值 / 格式错都算，超长不算 */
+function hasFormatProblem(issues) {
+    if (!issues) return false;
+    return !!(issues.missing.length || issues.empty.length || issues.fail.length);
+}
+
+/* ---------------- Token 统计（原 char-count-updater 并入） ----------------
+ * 口径与原插件逐字一致，避免存量值跳变：
+ *   正文 = 去掉 frontmatter 后 replace(/\r\n/g, "\n")，再逐码点数字符；
+ *   统一倍率 = 字符数 × 0.55；中英分拆 = 汉字 × 0.5 + 其余 × 0.25。 */
+
+function isHanCodePoint(cp) {
+    return (cp >= 0x3400 && cp <= 0x4dbf) ||
+        (cp >= 0x4e00 && cp <= 0x9fff) ||
+        (cp >= 0xf900 && cp <= 0xfaff) ||
+        (cp >= 0x20000 && cp <= 0x2ebef) ||
+        (cp >= 0x2f800 && cp <= 0x2fa1f) ||
+        (cp >= 0x30000 && cp <= 0x323af);
+}
+
+/* 拆出 frontmatter 与正文（正文按原插件口径把 CRLF 折成 LF） */
+function splitFrontmatter(content) {
+    const text = String(content == null ? "" : content);
+    const bom = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+    const source = text.slice(bom);
+    const m = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(source);
+    if (!m) return { head: "", body: source.replace(/\r\n/g, "\n"), hasFrontmatter: false };
+    return { head: m[1], body: source.slice(m[0].length).replace(/\r\n/g, "\n"), hasFrontmatter: true };
+}
+
+function analyzeBody(body) {
+    let charCount = 0;
+    let chineseCount = 0;
+    for (const ch of String(body == null ? "" : body)) {
+        charCount += 1;
+        if (isHanCodePoint(ch.codePointAt(0))) chineseCount += 1;
+    }
+    return { charCount, chineseCount, englishCount: charCount - chineseCount };
+}
+
+function estimateTokens(stats, opts) {
+    const o = opts || {};
+    if (o.split) {
+        const cn = Number(o.cn) || 0;
+        const en = Number(o.en) || 0;
+        return Math.round(stats.chineseCount * cn + stats.englishCount * en);
+    }
+    return Math.round(stats.charCount * (Number(o.unified) || 0));
+}
+
+/* 从正文直接算出 token_count（测试与「重算全库」共用） */
+function tokenCountOfContent(content, opts) {
+    const parts = splitFrontmatter(content);
+    return estimateTokens(analyzeBody(parts.body), opts);
+}
 /* 排序器：query 里写 ~深度 / ~篇幅 / ~时间 / ~名称 时覆盖相关度排序 */
 const SORTERS = {
     depth: (a, b) => (b.item.depth || 0) - (a.item.depth || 0) || (b.item.tokens || 0) - (a.item.tokens || 0),
@@ -406,6 +610,10 @@ class FilesDiyIndex {
                 pyIndex: index,
             };
             item.missing = missingMeta(item);
+            /* 14 键格式体检（纯本地正则）：@格式 / @缺键 两个筛选与「格式校验」报告共用这一份结果，
+             * 面板和报告永远不会各说各话。 */
+            item.format = formatIssues(fm);
+            item.formatBad = hasFormatProblem(item.format);
             items.push(item);
         }
         this.items = items;
@@ -464,6 +672,10 @@ class FilesDiyIndex {
                 /* 元数据是否齐全：原来只有「待完成工作台」会告诉你差哪几项，现在一个条件就筛出来 */
                 if (v === "缺元" || v === "缺元数据" || v === "缺" || v === "nometa") { out.flags.push({ type: "missing" }); continue; }
                 if (v === "全元" || v === "元数据齐全" || v === "hasmeta") { out.flags.push({ type: "complete" }); continue; }
+                /* 14 键体检：@格式 = 有真格式错（不含「写太长」这种警告）；
+                 * @缺键 = 键不存在或值为空（模板没补齐的笔记） */
+                if (v === "格式" || v === "格式错" || v === "badformat" || v === "违规") { out.flags.push({ type: "badformat" }); continue; }
+                if (v === "缺键" || v === "缺字段" || v === "nokey") { out.flags.push({ type: "nokey" }); continue; }
                 if (v === "空" || v === "empty" || v === "stub") { out.flags.push({ type: "size", max: 100 }); continue; }
                 if (v === "短" || v === "short") { out.flags.push({ type: "size", max: 800 }); continue; }
                 if ((m = /^(?:深|deep)(\d+)$/.exec(v))) { out.flags.push({ type: "depth", min: +m[1] }); continue; }
@@ -485,6 +697,10 @@ class FilesDiyIndex {
                 if (!item.missing || !item.missing.length) return false;
             } else if (f.type === "complete") {
                 if (item.missing && item.missing.length) return false;
+            } else if (f.type === "badformat") {
+                if (!item.format || !item.format.fail.length) return false;
+            } else if (f.type === "nokey") {
+                if (!item.format || !(item.format.missing.length || item.format.empty.length)) return false;
             } else if (f.type === "depth") {
                 if (item.depth == null || item.depth < f.min) return false;
             } else if (f.type === "size") {
@@ -1262,31 +1478,22 @@ class FinderPanel {
             row.createSpan({ cls: "qf-wcount", text: String(node.total) });
         }
         row.title = node.relPath + (f ? " · 命中 " + (f.counts.get(node.relPath) || 0) + " / 共 " + node.total + " 篇" : " · " + node.total + " 篇");
-        /* 目录行右侧的「+」：悬停才显形，点它在这个目录下新建（不用先把目录展开再找位置） */
-        const add = row.createSpan({ cls: "qf-folder-add" });
-        try { obsidian_1.setIcon(add, "plus"); } catch (e) { add.setText("+"); }
-        add.title = "在「" + (node.relPath || "根") + "」下新建笔记";
-        add.addEventListener("click", (e) => {
-            if (e) { e.stopPropagation(); if (e.preventDefault) e.preventDefault(); }
-            this.openNewBar(node.relPath);
-        });
+        /* 右侧不再挂「+」：新建入口统一收到右键菜单，行里多一个按钮只会挡字。
+         * 目录行的右键只有两项——新建笔记 / 删除目录。 */
         row.addEventListener("click", () => this.toggleFolder(node));
-        /* 右键功能卡：新建笔记的主入口。文件夹和笔记都能右键，位置就是点的那个节点。 */
         row.addEventListener("contextmenu", (e) => this.folderMenu(e, node));
         return row;
     }
 
-    /* 目录行右键：只放跟「这个目录」有关的动作 */
+    /* 目录行右键：只放跟「这个目录」有关的两个动作 */
     folderMenu(e, node) {
         e.preventDefault();
         const rel = node.relPath || "";
         const menu = new obsidian_1.Menu();
         menu.addItem((i) => i.setTitle("新建笔记").setIcon("file-plus")
             .onClick(() => this.openNewBar(rel)));
-        menu.addItem((i) => i.setTitle("展开 / 折叠").setIcon("chevrons-up-down")
-            .onClick(() => this.toggleFolder(node)));
-        menu.addItem((i) => i.setTitle("复制路径").setIcon("copy")
-            .onClick(() => { try { navigator.clipboard.writeText(rel); } catch (err) { } }));
+        menu.addItem((i) => i.setTitle("删除目录").setIcon("trash-2")
+            .onClick(() => this.confirmDeleteFolder(node)));
         menu.showAtMouseEvent(e);
     }
 
@@ -1534,36 +1741,238 @@ class FinderPanel {
         this.app.workspace.openLinkText(item.path, "", mode);
     }
 
+    /* 笔记行右键：同样只有两项。
+     * 「新建笔记」落在这一篇的上一级（分类），不会落进文章目录里再套一层。 */
     noteMenu(e, item) {
         e.preventDefault();
         const menu = new obsidian_1.Menu();
-        menu.addItem((i) => i.setTitle("在新标签页打开").setIcon("file-plus").onClick(() => this.openItem(item, { ctrlKey: true })));
-        /* 缺元数据时才出现：这就是原「待完成工作台」最有用的一条引导 ——
-         * 不用切面板，右键就能把这篇交给 metadata-ai 补全。 */
-        if (item.missing && item.missing.length) {
-            menu.addItem((i) => i.setTitle("生成 AI 元数据（缺 " + item.missing.length + " 项）")
-                .setIcon("sparkles")
-                .onClick(() => this.generateMeta(item)));
-        }
-        menu.addItem((i) => i.setTitle("在此目录下新建笔记").setIcon("plus").onClick(() => this.openNewBar(item.dirRel || "")));
-        menu.addItem((i) => i.setTitle("在默认文件树中显示").setIcon("folder-tree").onClick(() => {
-            try { this.app.showInFolder(item.path); } catch (err) { }
-        }));
-        menu.addItem((i) => i.setTitle("复制路径").setIcon("copy").onClick(() => {
-            try { navigator.clipboard.writeText(item.path); } catch (err) { }
-        }));
+        menu.addItem((i) => i.setTitle("新建笔记").setIcon("file-plus")
+            .onClick(() => this.openNewBar(this.newNoteParentOf(item))));
+        menu.addItem((i) => i.setTitle("删除笔记").setIcon("trash-2")
+            .onClick(() => this.confirmDeleteNote(item)));
         menu.showAtMouseEvent(e);
     }
 
-    /* 打开笔记再触发 metadata-ai 的生成命令。延时是因为切文件后编辑器要一帧才就绪，
-     * 立刻执行命令会作用在上一个活动文件上。 */
-    generateMeta(item) {
-        const cmd = "00_xyblue135-metadata-ai:generate-summary-and-tags";
-        try { this.app.workspace.openLinkText(item.path, "", false); } catch (e) { }
-        window.setTimeout(() => {
-            try { this.app.commands.executeCommandById(cmd); }
-            catch (e) { new obsidian_1.Notice("未找到 AI 元数据插件（可能未启用）"); }
-        }, 500);
+    /* 一篇笔记的「载体」：库里是 分类/文章名/文章名.md + 同目录 fu_jian/。
+     * 目录名与笔记名一致 = 这篇代表整个文章目录，删除要连 fu_jian 一起删；
+     * 名字不一致（分类/子目录/a.md 这种）就只针对文件本身。 */
+    noteCarrier(item) {
+        const dir = item.dirRel || "";
+        const base = dir ? dir.split("/").pop() : "";
+        if (dir && base === item.name) return { kind: "folder", path: dir };
+        return { kind: "file", path: item.path };
+    }
+
+    /* 文章目录的上一级：右键「新建笔记」要落在分类里，别落进文章目录再套一层 */
+    newNoteParentOf(item) {
+        const carrier = this.noteCarrier(item);
+        if (carrier.kind !== "folder") return item.dirRel || "";
+        const cut = carrier.path.lastIndexOf("/");
+        return cut < 0 ? "" : carrier.path.slice(0, cut);
+    }
+
+    confirmDeleteNote(item) {
+        const carrier = this.noteCarrier(item);
+        return this.openDeleteConfirm({
+            title: carrier.kind === "folder" ? "删除这条笔记" : "删除这个文件",
+            path: carrier.path,
+            kind: carrier.kind,
+        });
+    }
+
+    confirmDeleteFolder(node) {
+        return this.openDeleteConfirm({ title: "删除这个目录", path: node.relPath, kind: "folder" });
+    }
+
+    /* 统计要删掉的东西：md 几篇、附件几个（fu_jian 里那些）。
+     * 确认框必须把这个数字说出来 —— 「删一整个目录」和「删一个文件」差得太远。 */
+    deleteStats(path) {
+        const vault = this.app.vault;
+        const files = typeof vault.getFiles === "function" ? vault.getFiles() : [];
+        const inside = files.filter((f) => f.path === path || f.path.indexOf(path + "/") === 0);
+        const md = inside.filter((f) => f.extension === "md").length;
+        return { md, other: inside.length - md, total: inside.length };
+    }
+
+    openDeleteConfirm(opts) {
+        const modal = new DeleteConfirmModal(this.app, {
+            title: opts.title,
+            path: opts.path,
+            kind: opts.kind,
+            stats: this.deleteStats(opts.path),
+            onConfirm: () => this.doDelete(opts.path),
+        });
+        this.lastDeleteModal = modal;     // 测试与调试可以直接拿它点「删除」
+        modal.open();
+        return modal;
+    }
+
+    async doDelete(path) {
+        const vault = this.app.vault;
+        const target = vault.getAbstractFileByPath(path);
+        if (!target) {
+            new obsidian_1.Notice("找不到：" + path + "（可能已经删了）");
+            return;
+        }
+        try {
+            /* 走系统回收站（第二参数 true）：删错了还能从回收站捞回来，
+             * 直接 vault.delete 才是真的没救。 */
+            if (typeof vault.trash === "function") await vault.trash(target, true);
+            else await vault.delete(target);
+            this.index.markDirty();
+            this.render();
+            new obsidian_1.Notice("已删除：" + path);
+        } catch (e) {
+            new obsidian_1.Notice("删除失败：" + (e && e.message ? e.message : e));
+        }
+    }
+}
+
+/* ---------------- 删除确认 ----------------
+ * 删除是不可逆的，所以每次都在这里停一下：写清楚「删哪个路径」「几篇笔记几个附件」
+ * 「fu_jian 也一起没了」，确认按钮才是红色警告样式。 */
+
+class DeleteConfirmModal extends obsidian_1.Modal {
+    constructor(app, opts) {
+        super(app);
+        this.opts = opts || {};
+        this.confirmBtn = null;
+    }
+
+    onOpen() {
+        const { contentEl, modalEl } = this;
+        const o = this.opts;
+        const stats = o.stats || { md: 0, other: 0, total: 0 };
+        if (modalEl && modalEl.addClass) modalEl.addClass("qf-confirm-modal");
+        contentEl.empty();
+        contentEl.addClass("qf-confirm");
+        contentEl.createEl("h3", { text: o.title || "确认删除" });
+
+        const pathLine = contentEl.createEl("p", { cls: "qf-confirm-path" });
+        pathLine.createEl("code", { text: o.path });
+
+        const bits = [];
+        if (stats.md) bits.push(stats.md + " 篇笔记（.md）");
+        if (stats.other) bits.push(stats.other + " 个附件");
+        contentEl.createEl("p", {
+            cls: "qf-confirm-what",
+            text: "将删除" + (o.kind === "folder" ? "整个目录" : "这个文件") +
+                (bits.length ? "：" + bits.join(" + ") : ""),
+        });
+
+        contentEl.createEl("div", {
+            cls: "qf-confirm-warn",
+            text: "⚠️ 会连同目录里的 fu_jian 附件一起删掉，Obsidian 里没有撤销。文件进系统回收站，需要时去回收站找回。",
+        });
+
+        const bar = contentEl.createDiv({ cls: "qf-confirm-btns" });
+        const cancel = bar.createEl("button", { text: "取消" });
+        cancel.addEventListener("click", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            this.close();
+        });
+        const ok = (this.confirmBtn = bar.createEl("button", { cls: "mod-warning", text: "删除" }));
+        ok.title = "删了就没了（进回收站）";
+        ok.addEventListener("click", async (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            this.close();
+            if (typeof o.onConfirm === "function") await o.onConfirm();
+        });
+    }
+
+    onClose() {
+        this.contentEl.empty();
+    }
+}
+
+/* ---------------- 格式校验报告 ----------------
+ * 只报告，不改数据：列出「哪篇、哪个键、为什么不合规」。
+ * 超长单独一段（写得太长 ≠ 格式坏），并且排在最后，免得把真问题淹了。 */
+
+class FormatReportModal extends obsidian_1.Modal {
+    constructor(app, report) {
+        super(app);
+        this.report = report || { rows: [], totals: { missing: 0, empty: 0, fail: 0, warn: 0 }, bad: 0, scanned: 0 };
+        this.closeBtn = null;
+    }
+
+    onOpen() {
+        const { contentEl, modalEl } = this;
+        const r = this.report;
+        if (modalEl && modalEl.addClass) modalEl.addClass("qf-report-modal");
+        contentEl.empty();
+        contentEl.addClass("qf-report");
+        contentEl.createEl("h3", { text: "元数据格式校验" });
+
+        const t = r.totals;
+        contentEl.createEl("p", {
+            cls: "qf-report-sum",
+            text: "巡检 " + r.scanned + " 篇 · 有问题 " + r.bad + " 篇" +
+                "（缺键 " + t.missing + " / 空值 " + t.empty + " / 格式错 " + t.fail + " / 超长 " + t.warn + "）",
+        });
+        contentEl.createEl("p", {
+            cls: "setting-item-description",
+            text: "14 键 = status、visibility、updated、token_count + 10 个 AI_ 字段。纯本地正则，不调用 AI、不改文件。超长只提示，不算「格式错」。",
+        });
+
+        if (!r.rows.length) {
+            contentEl.createEl("div", { cls: "qf-report-empty", text: "全部合规，没有要处理的。" });
+        }
+
+        const list = contentEl.createDiv({ cls: "qf-report-list" });
+        for (const row of r.rows) {
+            const box = list.createDiv({ cls: "qf-report-item" });
+            const head = box.createDiv({ cls: "qf-report-path" });
+            const link = head.createEl("a", { text: row.item.rel });
+            link.addEventListener("click", (e) => {
+                if (e && e.preventDefault) e.preventDefault();
+                try { this.app.workspace.openLinkText(row.item.path, "", false); } catch (err) { }
+            });
+            const issue = row.issues;
+            const line = (tag, cls, items, render) => {
+                if (!items || !items.length) return;
+                const wrap = box.createDiv({ cls: "qf-report-line " + cls });
+                wrap.createSpan({ cls: "qf-report-tag", text: tag });
+                wrap.createSpan({ cls: "qf-report-body", text: items.map(render).join("；") });
+            };
+            line("缺键", "is-missing", issue.missing, (k) => k);
+            line("空值", "is-empty", issue.empty, (k) => k);
+            line("格式错", "is-fail", issue.fail, (x) => x.key + "（" + x.why + "）");
+            line("超长", "is-warn", issue.warn, (x) => x.key + "（" + x.why + "）");
+        }
+
+        const bar = contentEl.createDiv({ cls: "qf-report-btns" });
+        const copy = bar.createEl("button", { text: "复制报告" });
+        copy.addEventListener("click", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            try {
+                navigator.clipboard.writeText(this.reportText());
+                new obsidian_1.Notice("报告已复制");
+            } catch (err) { new obsidian_1.Notice("复制失败"); }
+        });
+        const close = (this.closeBtn = bar.createEl("button", { cls: "mod-cta", text: "关闭" }));
+        close.addEventListener("click", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            this.close();
+        });
+    }
+
+    reportText() {
+        const lines = [];
+        for (const row of this.report.rows) {
+            const parts = [];
+            const i = row.issues;
+            if (i.missing.length) parts.push("缺键: " + i.missing.join(","));
+            if (i.empty.length) parts.push("空值: " + i.empty.join(","));
+            if (i.fail.length) parts.push("格式错: " + i.fail.map((x) => x.key + "(" + x.why + ")").join(","));
+            if (i.warn.length) parts.push("超长: " + i.warn.map((x) => x.key + "(" + x.why + ")").join(","));
+            lines.push(row.item.rel + "\t" + parts.join(" | "));
+        }
+        return lines.join("\n");
+    }
+
+    onClose() {
+        this.contentEl.empty();
     }
 }
 
@@ -1723,6 +2132,67 @@ class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
                     this.plugin.refreshViews();
                 }));
 
+        containerEl.createEl("h4", { text: "元数据（模板 / 格式校验）" });
+        containerEl.createEl("p", { cls: "setting-item-description" }).setText(
+            "新建笔记按 14 键模板写 frontmatter：status / visibility / updated / token_count 四个工作流键 + 10 个 AI_ 键（留空等生成）。" +
+            "格式校验（原「元数据管理」插件的格式巡检）和 token 统计（原 Token 统计插件）都已并入本插件，那两个可以停用。"
+        );
+
+        new obsidian_1.Setting(containerEl)
+            .setName("格式校验：巡检一次")
+            .setDesc("检查白名单内全部笔记的 14 个字段：键在不在、值空不空、格式对不对（路径 / 时间戳 / 取值范围 / 问答结构）、有没有超长。只报告，不调用 AI，不改任何文件。")
+            .addButton((b) => b.setButtonText("巡检").onClick(() => this.plugin.openFormatReport()));
+
+        new obsidian_1.Setting(containerEl)
+            .setName("模板字段一览")
+            .setDesc("与面板筛选、格式校验用的是同一份键表；改模板只改代码里的 NOTE_TEMPLATE_KEYS，避免两处定义打架。")
+            .addTextArea((t) => {
+                t.setValue(NOTE_TEMPLATE_KEYS.join("\n").replace("{{timestamp}}", "(17 位时间戳)"));
+                t.inputEl.rows = 15;
+                t.inputEl.readOnly = true;
+            });
+
+        containerEl.createEl("h4", { text: "Token 统计" });
+
+        new obsidian_1.Setting(containerEl)
+            .setName("自动更新 token_count")
+            .setDesc("编辑白名单内的笔记后，按正文重新估算 token_count 并写回 frontmatter（只写已存在的键，不新建字段）。")
+            .addToggle((t) => t
+                .setValue(!!this.plugin.settings.tokenCountEnabled)
+                .onChange(async (v) => {
+                    this.plugin.settings.tokenCountEnabled = v;
+                    await this.plugin.saveSettings();
+                }));
+
+        new obsidian_1.Setting(containerEl)
+            .setName("估算倍率")
+            .setDesc("统一倍率 = 正文字符数 × 该值（默认 0.55，与原来 Token 统计插件的口径一致，改了这个值请顺手重算一次全库）。")
+            .addSlider((s) => s
+                .setLimits(10, 200, 5)
+                .setValue(Math.round((Number(this.plugin.settings.tokenUnifiedFactor) || 0.55) * 100))
+                .setDynamicTooltip()
+                .onChange(async (v) => {
+                    this.plugin.settings.tokenUnifiedFactor = v / 100;
+                    await this.plugin.saveSettings();
+                }));
+
+        new obsidian_1.Setting(containerEl)
+            .setName("防抖延迟（秒）")
+            .setDesc("停止编辑多久后重算。太短会在打字时反复写盘，太长则数字更新滞后。")
+            .addSlider((s) => s
+                .setLimits(1, 30, 1)
+                .setValue(Math.round((Number(this.plugin.settings.tokenDebounceMs) || 5000) / 1000))
+                .setDynamicTooltip()
+                .onChange(async (v) => {
+                    this.plugin.settings.tokenDebounceMs = v * 1000;
+                    await this.plugin.saveSettings();
+                }));
+
+        new obsidian_1.Setting(containerEl)
+            .setName("重算全库")
+            .setDesc("按当前倍率把白名单内所有笔记的 token_count 重算一遍（换倍率、或从旧插件迁过来之后用）。")
+            .addButton((b) => b.setButtonText("重算").onClick(() => this.plugin.recountAllTokens()));
+
         containerEl.createEl("h4", { text: "待完成进度" });
         new obsidian_1.Setting(containerEl)
             .setName("搁置阈值（天）")
@@ -1814,6 +2284,10 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         await this.loadSettings();
         this.index = new FilesDiyIndex(this);
         this._refreshTimer = 0;
+        /* Token 统计的运行态（原 char-count-updater 那套防抖/自写标记） */
+        this._tokenTimers = new Map();
+        this._selfWrites = new Map();
+        this._tokenBusy = false;
 
         this.registerView(VIEW_TYPE, (leaf) => new FilesDiyView(leaf, this));
 
@@ -1845,6 +2319,18 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
             name: "新建笔记（在面板当前选中的目录下）",
             callback: () => this.newNoteFromCommand(),
         });
+        /* 元数据格式校验：原 metadata-ai 的「格式巡检」并入，纯本地正则，不调用 AI */
+        this.addCommand({
+            id: "format-report",
+            name: "元数据格式校验：巡检白名单内全部笔记（14 键）",
+            callback: () => this.openFormatReport(),
+        });
+        /* Token 统计：原 char-count-updater 并入 */
+        this.addCommand({
+            id: "token-recount-all",
+            name: "Token 统计：重算白名单内全部笔记的 token_count",
+            callback: () => this.recountAllTokens(),
+        });
 
         // 侧栏图标：默认关（用户明确不要，只留左侧面板 tab）
         if (this.settings.ribbonIcon) {
@@ -1863,6 +2349,16 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         this.registerEvent(this.app.vault.on("modify", dirty));
         this.registerEvent(this.app.metadataCache.on("changed", dirty));
 
+        /* Token 统计：只在「自己的白名单笔记被改」时重算，并且跳过插件自己写盘引起的那一次 */
+        const onWrite = (file) => {
+            if (!this.isManaged(file)) return;
+            if (this.consumeSelfWrite(file.path)) return;
+            this.scheduleTokenUpdate(file);
+        };
+        this.registerEvent(this.app.vault.on("modify", onWrite));
+        this.registerEvent(this.app.vault.on("create", onWrite));
+        this.registerEvent(this.app.vault.on("rename", onWrite));
+
         this.addSettingTab(new FilesDiySettingTab(this.app, this));
 
         this.app.workspace.onLayoutReady(() => {
@@ -1874,6 +2370,9 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
 
     onunload() {
         if (this._refreshTimer) window.clearTimeout(this._refreshTimer);
+        for (const timer of (this._tokenTimers || new Map()).values()) window.clearTimeout(timer);
+        if (this._tokenTimers) this._tokenTimers.clear();
+        if (this._selfWrites) this._selfWrites.clear();
         this.app.workspace.detachLeavesOfType(VIEW_TYPE);
         this.index = null;
     }
@@ -1921,6 +2420,141 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         if (view && view.panel) view.panel.openNewBar();
     }
 
+    /* ==================== 元数据格式校验 ==================== */
+
+    openFormatReport() {
+        this.index.markDirty();
+        this.index.ensure();
+        const report = this.buildFormatReport();
+        const modal = new FormatReportModal(this.app, report);
+        this.lastFormatModal = modal;
+        modal.open();
+        return report;
+    }
+
+    /* 汇总：逐篇看 item.format（建索引时就算好了，和 @格式 筛选用的是同一份结果） */
+    buildFormatReport() {
+        this.index.ensure();
+        const rows = [];
+        const totals = { missing: 0, empty: 0, fail: 0, warn: 0 };
+        let bad = 0;
+        for (const item of this.index.items) {
+            const f = item.format;
+            if (!f) continue;
+            const n = f.missing.length + f.empty.length + f.fail.length + f.warn.length;
+            if (!n) continue;
+            if (hasFormatProblem(f)) bad += 1;
+            totals.missing += f.missing.length;
+            totals.empty += f.empty.length;
+            totals.fail += f.fail.length;
+            totals.warn += f.warn.length;
+            rows.push({ item, issues: f });
+        }
+        return { rows, totals, bad, scanned: this.index.items.length };
+    }
+
+    /* ==================== Token 统计（原 char-count-updater 并入） ==================== */
+
+    tokenOpts() {
+        const s = this.settings;
+        return {
+            split: !!s.tokenSplitMode,
+            unified: Number(s.tokenUnifiedFactor) || 0,
+            cn: Number(s.tokenCnFactor) || 0,
+            en: Number(s.tokenEnFactor) || 0,
+        };
+    }
+
+    /* 只管白名单里的 md —— 和索引 / 面板是同一个范围，不会去动自治系统外面的文件 */
+    isManaged(file) {
+        return !!(file && file.extension === "md" && pathInWhitelist(file.path, this.settings.whitelist));
+    }
+
+    markSelfWrite(path) {
+        this._selfWrites.set(path, Date.now() + 5000);
+    }
+
+    consumeSelfWrite(path) {
+        const until = this._selfWrites.get(path);
+        if (!until) return false;
+        this._selfWrites.delete(path);
+        return Date.now() <= until;
+    }
+
+    /* 防抖：停止编辑 N 秒后才算，避免每敲一个字就 processFrontMatter 一次 */
+    scheduleTokenUpdate(file) {
+        if (!this.settings.tokenCountEnabled) return;
+        const prev = this._tokenTimers.get(file.path);
+        if (prev) window.clearTimeout(prev);
+        const delay = Math.max(250, Number(this.settings.tokenDebounceMs) || 5000);
+        const timer = window.setTimeout(() => {
+            this._tokenTimers.delete(file.path);
+            void this.recountFile(file);
+        }, delay);
+        this._tokenTimers.set(file.path, timer);
+    }
+
+    async readText(file) {
+        const vault = this.app.vault;
+        try {
+            if (typeof vault.cachedRead === "function") return await vault.cachedRead(file);
+            return await vault.read(file);
+        } catch (e) {
+            return "";
+        }
+    }
+
+    /* 重算一篇：值没变就不写（写盘会触发一轮 modify，白白刷面板）
+     * 写盘用「只替换 token_count 那一行」的文字改动，不用 processFrontMatter ——
+     * 后者会把整段 YAML 重新序列化，块标量（AI_qa / AI_take）和空值写法都可能被改写。
+     * 这里除了那一行的数字，文件里一个字节都不动。 */
+    async recountFile(file) {
+        const vault = this.app.vault;
+        if (typeof vault.modify !== "function") return false;
+        if (!this.isManaged(file)) return false;
+        const text = await this.readText(file);
+        const src = String(text || "");
+        const m = /^(---[ \t]*\r?\n)([\s\S]*?)(\r?\n---[ \t]*(?:\r?\n|$))/.exec(src);
+        if (!m) return false;                             // 没有 frontmatter 的不碰
+        const open = m[1];
+        const head = m[2];
+        const close = m[3];
+        const rest = src.slice(m[0].length);              // 正文原样接回去，少一个字都不行
+        const line = /^([ \t]*token_count[ \t]*:[ \t]*)(\d+)[ \t]*$/m.exec(head);
+        if (!line) return false;                          // 键不存在就不新建字段
+        const want = estimateTokens(analyzeBody(splitFrontmatter(text).body), this.tokenOpts());
+        if (Number(line[2]) === want) return false;
+        const newHead = head.replace(/^([ \t]*token_count[ \t]*:[ \t]*)([^\r\n]*)$/m, (s, pre) => pre + want);
+        this.markSelfWrite(file.path);
+        try {
+            await vault.modify(file, open + newHead + close + rest);
+            return true;
+        } catch (e) {
+            this._selfWrites.delete(file.path);
+            console.warn("[files-diy] 写 token_count 失败", file.path, e);
+            return false;
+        }
+    }
+
+    /* 命令：全量重算一次（换了倍率之后用） */
+    async recountAllTokens() {
+        if (this._tokenBusy) { new obsidian_1.Notice("还在算，等这一轮跑完"); return; }
+        this._tokenBusy = true;
+        const files = this.app.vault.getMarkdownFiles().filter((f) => this.isManaged(f));
+        let changed = 0;
+        try {
+            for (const file of files) {
+                if (await this.recountFile(file)) changed += 1;
+            }
+        } finally {
+            this._tokenBusy = false;
+        }
+        new obsidian_1.Notice("Token 统计：检查 " + files.length + " 篇，更新 " + changed + " 篇");
+        this.index.markDirty();
+        this.refreshViews();
+        return { scanned: files.length, changed };
+    }
+
     async loadSettings() {
         const loaded = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
         /* 旧版只有一个「搜索范围」rootFolder，现在换成白名单数组。
@@ -1952,6 +2586,19 @@ module.exports.stamp17 = stamp17;
 module.exports.sanitizeNoteName = sanitizeNoteName;
 module.exports.newNotePath = newNotePath;
 module.exports.newNoteContent = newNoteContent;
+module.exports.NOTE_TEMPLATE_KEYS = NOTE_TEMPLATE_KEYS;
+/* 格式校验（原 metadata-ai 的格式巡检） */
+module.exports.FORMAT_KEYS = FORMAT_KEYS;
+module.exports.FORMAT_RULES = FORMAT_RULES;
+module.exports.formatIssues = formatIssues;
+module.exports.hasFormatProblem = hasFormatProblem;
+module.exports.DeleteConfirmModal = DeleteConfirmModal;
+module.exports.FormatReportModal = FormatReportModal;
+/* Token 统计（原 char-count-updater） */
+module.exports.splitFrontmatter = splitFrontmatter;
+module.exports.analyzeBody = analyzeBody;
+module.exports.estimateTokens = estimateTokens;
+module.exports.tokenCountOfContent = tokenCountOfContent;
 /* 白名单（自治范围）纯函数 */
 module.exports.normalizeWhitelist = normalizeWhitelist;
 module.exports.pathInWhitelist = pathInWhitelist;

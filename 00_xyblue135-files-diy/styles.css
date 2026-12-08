@@ -392,35 +392,8 @@
     color: var(--text-normal);
 }
 
-/* 目录行右侧的「+」：平时透明，悬停该行才显形。
- * 每行都挂一个加号的话，这棵树会立刻变吵 —— 新建是低频动作。 */
-.qf-panel .qf-folder-add {
-    flex: 0 0 auto;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 16px;
-    height: 16px;
-    margin-left: 2px;
-    border-radius: 3px;
-    color: var(--text-faint);
-    opacity: 0;
-    cursor: pointer;
-}
-
-.qf-panel .qf-row:hover .qf-folder-add {
-    opacity: 1;
-}
-
-.qf-panel .qf-folder-add:hover {
-    color: var(--text-normal);
-    background: var(--background-modifier-hover);
-}
-
-.qf-panel .qf-folder-add .svg-icon {
-    width: 12px;
-    height: 12px;
-}
+/* 目录行右侧不再有「+」：新建入口统一走右键菜单（2026-12-09）。
+ * 行里多一个按钮会挡目录名，而且「建到哪个目录」靠右键点的那一行决定更直觉。 */
 
 /* 笔记行 */
 .qf-panel .qf-note {
@@ -650,4 +623,102 @@
 
 .qf-modal .qf-body {
     padding-top: 2px;
+}
+
+/* ---------------- 删除确认（2026-12-09） ----------------
+ * 删除是不可逆动作，所以这里比面板其他地方都更「重」：
+ * 红框警告 + 危险按钮；平时面板是极轻的灰。 */
+
+.qf-confirm h3 {
+    margin: 0 0 10px;
+}
+
+.qf-confirm .qf-confirm-path code {
+    display: inline-block;
+    max-width: 100%;
+    padding: 4px 8px;
+    border-radius: 4px;
+    background: var(--background-secondary);
+    color: var(--text-normal);
+    font-size: 0.85em;
+    word-break: break-all;
+}
+
+.qf-confirm .qf-confirm-what {
+    margin: 8px 0 10px;
+    color: var(--text-normal);
+}
+
+.qf-confirm .qf-confirm-warn {
+    padding: 8px 10px;
+    border-left: 3px solid var(--text-error);
+    border-radius: 4px;
+    background: var(--background-modifier-error, rgba(233, 49, 71, 0.1));
+    color: var(--text-normal);
+    font-size: 0.9em;
+    line-height: 1.5;
+}
+
+.qf-confirm .qf-confirm-btns {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 16px;
+}
+
+/* ---------------- 格式校验报告 ---------------- */
+
+.qf-report .qf-report-sum {
+    margin: 4px 0 2px;
+    color: var(--text-normal);
+}
+
+.qf-report .qf-report-list {
+    margin-top: 10px;
+    max-height: min(52vh, 460px);
+    overflow-y: auto;
+}
+
+.qf-report .qf-report-item {
+    padding: 6px 0 7px;
+    border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.qf-report .qf-report-path a {
+    color: var(--text-accent);
+    font-size: 0.86em;
+    word-break: break-all;
+    cursor: pointer;
+}
+
+.qf-report .qf-report-line {
+    margin-top: 2px;
+    font-size: 0.85em;
+    line-height: 1.5;
+    color: var(--text-muted);
+    word-break: break-word;
+}
+
+.qf-report .qf-report-tag {
+    display: inline-block;
+    min-width: 44px;
+    margin-right: 6px;
+    font-weight: 600;
+}
+
+.qf-report .qf-report-line.is-missing .qf-report-tag { color: var(--text-error); }
+.qf-report .qf-report-line.is-empty .qf-report-tag { color: var(--text-warning, #b8860b); }
+.qf-report .qf-report-line.is-fail .qf-report-tag { color: var(--text-error); }
+.qf-report .qf-report-line.is-warn .qf-report-tag { color: var(--text-muted); }
+
+.qf-report .qf-report-empty {
+    margin-top: 12px;
+    color: var(--text-muted);
+}
+
+.qf-report .qf-report-btns {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 14px;
 }

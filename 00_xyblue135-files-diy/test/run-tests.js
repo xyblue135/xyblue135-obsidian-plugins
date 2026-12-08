@@ -63,6 +63,14 @@ function ok(name, cond, detail) {
     else { fail++; failures.push(name + "  " + (detail || "")); console.log("  ✗ " + name + "  " + (detail || "")); }
 }
 
+/* 把替身 DOM 的文字全捞出来（弹窗内容断言用） */
+function textOf(el) {
+    if (!el) return "";
+    let s = el._text || "";
+    for (const c of el.children || []) s += " " + textOf(c);
+    return s;
+}
+
 (async function main() {
     const plugin = new FilesDiyPlugin(app, { dir: "plugins/00_xyblue135-files-diy" });
     await plugin.onload();
@@ -912,12 +920,26 @@ function ok(name, cond, detail) {
             FilesDiyPlugin.sanitizeNoteName('a/b:c*d?"e#f'));
         ok("空名字不给路径", FilesDiyPlugin.newNotePath("x", "   ") === "");
         const body = FilesDiyPlugin.newNoteContent("新笔记", new Date(2026, 11, 8, 23, 26, 42, 123));
-        ok("模板只写 5 个工作流键（AI_* 交给 metadata-ai）",
-            /^---\r\nstatus: undone\r\nvisibility: unopen\r\n/.test(body) &&
-            /token_count: 0/.test(body) && body.indexOf("AI_") < 0,
-            body.split("\r\n")[1] + " …");
+        const bodyLines = body.split("\r\n");
+        /* 模板 = 14 键：4 个工作流键 + 10 个 AI 键，AI 键留空（不再写 []） */
+        ok("模板写满 14 键",
+            bodyLines.filter((l) => /^[A-Za-z_]+:/.test(l)).length === 14,
+            bodyLines.filter((l) => /^[A-Za-z_]+:/.test(l)).join(" | "));
+        ok("模板顺序与字段表一致",
+            FilesDiyPlugin.FORMAT_KEYS.every((k, i) => bodyLines[i + 1].indexOf(k + ":") === 0),
+            bodyLines.slice(1, 15).map((l) => l.split(":")[0]).join(","));
+        ok("AI_* 十个键都留空（不是 []）",
+            ["AI_title", "AI_tags", "AI_freshness", "AI_technical_depth", "AI_freshness_note",
+                "AI_summary_short", "AI_summary_long", "AI_take", "AI_qa", "AI_last_verified"]
+                .every((k) => bodyLines.indexOf(k + ":") >= 0) && body.indexOf("[]") < 0,
+            (body.match(/AI_tags:.*/) || [""])[0]);
+        ok("工作流键是 undone / unopen / 0",
+            bodyLines.indexOf("status: undone") === 1 &&
+            bodyLines.indexOf("visibility: unopen") === 2 &&
+            bodyLines.indexOf("token_count: 0") === 4);
+        ok("模板不再写 created（时间口径只用 updated）", body.indexOf("created:") < 0);
         ok("时间戳是 17 位 yyyyMMddHHmmssSSS",
-            /created: 20261208232642123/.test(body) && /updated: 20261208232642123/.test(body),
+            /updated: 20261208232642123/.test(body),
             FilesDiyPlugin.stamp17(new Date(2026, 11, 8, 23, 26, 42, 123)));
         ok("新文件用 CRLF（和库里正文一致，避免整篇 diff）",
             body.indexOf("\r\n") > 0 && body.indexOf("\n\n") < 0);
@@ -925,17 +947,10 @@ function ok(name, cond, detail) {
         // 面板：新建条 + 提交
         panel.input.value = "";
         panel.render();
-        /* 目录行右侧的「+」：点它只开新建条，不能顺带把目录展开/折叠 */
+        /* 目录行右侧不再有「+」：新建统一走右键，行里不留按钮挡字 */
         const fRow = panel.rows.find((r) => r.kind === "folder");
         const addBtn = fRow && fRow.el.children.find((c) => c.hasClass("qf-folder-add"));
-        ok("目录行右侧有「+」（悬停显形）", !!addBtn, fRow ? fRow.node.relPath : "无目录行");
-        const rowsBeforeAdd = panel.rows.length;
-        if (addBtn) addBtn.dispatch("click", { stopPropagation() { }, preventDefault() { } });
-        ok("点目录行的「+」只开新建条、不动树的展开",
-            panel.rows.length === rowsBeforeAdd && !panel.newbarEl.hasClass("is-hidden") &&
-            panel.newbarDir.textContent.indexOf(fRow.node.name) >= 0,
-            "行数 " + panel.rows.length + " / 目标 " + panel.newbarDir.textContent);
-        panel.closeNewBar();
+        ok("目录行右侧没有「+」了（新建只走右键）", !addBtn, fRow ? fRow.node.relPath : "无目录行");
         panel.openNewBar(ROOT + "/0_代码");
         ok("点 + 展开新建条并指向当前目录",
             !panel.newbarEl.hasClass("is-hidden") && panel.newbarDir.textContent.indexOf("0_代码") >= 0,
@@ -1032,6 +1047,175 @@ function ok(name, cond, detail) {
                 delete vault.createFolder;
                 panel.closeNewBar();
             }
+        }
+    }
+
+    /* ---- 12. 右键只有两项 / 删除确认 / 格式校验 / token 统计（3.0.0 并入） ---- */
+    console.log("\n=== 12. 右键 / 删除 / 格式校验 / token ===");
+    {
+        panel.input.value = "";
+        panel.render();
+
+        /* 找一条笔记行（先把顶层摊开，才能看到笔记） */
+        panel.expandAll(true);
+        const noteRow = panel.rows.find((r) => r.kind === "note");
+        ok("能拿到笔记行", !!noteRow, noteRow ? noteRow.node.item.rel : "无");
+
+        if (noteRow) {
+            const item = noteRow.node.item;
+            noteRow.el.dispatch("contextmenu", { preventDefault() { } });
+            const nTitles = ((harness.Menu.last || {}).items || []).map((i) => i._title || "");
+            ok("笔记行右键只有两项：新建笔记 / 删除笔记",
+                nTitles.length === 2 && nTitles[0] === "新建笔记" && nTitles[1] === "删除笔记",
+                nTitles.join(" | "));
+            ok("笔记行右键里没有「在新标签页打开 / 生成元数据 / 复制路径」",
+                !nTitles.some((t) => /标签页|元数据|复制|展开/.test(t)), nTitles.join(" | "));
+
+            /* 载体：压平后的笔记行代表「分类/名字/名字.md + 同目录 fu_jian/」 */
+            const carrier = panel.noteCarrier(item);
+            ok("笔记载体指向整个文章目录",
+                carrier.kind === "folder" && carrier.path === item.dirRel,
+                carrier.kind + " " + carrier.path);
+
+            /* 新建落点 = 文章目录的上一级（分类），别在文章目录里再套一层 */
+            const parentOfArticle = carrier.path.slice(0, carrier.path.lastIndexOf("/"));
+            ok("笔记右键新建落在分类，不往文章目录里套",
+                panel.newNoteParentOf(item) === parentOfArticle,
+                panel.newNoteParentOf(item));
+
+            /* 删除确认：先说清楚删什么，再删 */
+            const modal = panel.confirmDeleteNote(item);
+            const text = textOf(modal.contentEl);
+            ok("确认框写明要删的路径", text.indexOf(item.dirRel) >= 0, item.dirRel);
+            ok("确认框统计了篇数", /1 篇笔记/.test(text), text.slice(0, 160));
+            ok("确认框有 fu_jian / 回收站警告",
+                /fu_jian/.test(text) && /回收站/.test(text), text.slice(0, 200));
+            modal.close();
+            ok("只打开确认框不会真删", (vault.trashed || []).length === 0);
+
+            /* 点「删除」才真的进回收站（整个目录，含 fu_jian） */
+            vault.trashed = [];
+            const modal2 = panel.confirmDeleteNote(item);
+            modal2.confirmBtn.dispatch("click", { preventDefault() { } });
+            await new Promise((r) => setTimeout(r, 0));
+            ok("点「删除」把整个文章目录丢进回收站",
+                (vault.trashed || [])[0] === item.dirRel,
+                JSON.stringify(vault.trashed));
+            vault.trashed = [];
+
+            /* 目录行右键：同样只有两项，没有展开折叠 / 复制路径 */
+            panel.input.value = "";
+            panel.render();
+            const fRow = panel.rows.find((r) => r.kind === "folder");
+            fRow.el.dispatch("contextmenu", { preventDefault() { } });
+            const fTitles = ((harness.Menu.last || {}).items || []).map((i) => i._title || "");
+            ok("目录行右键只有两项：新建笔记 / 删除目录",
+                fTitles.length === 2 && fTitles[0] === "新建笔记" && fTitles[1] === "删除目录",
+                fTitles.join(" | "));
+            ok("目录行右键不含「展开 / 折叠」「复制路径」",
+                !fTitles.some((t) => /展开|复制/.test(t)), fTitles.join(" | "));
+
+            const dStats = panel.deleteStats(fRow.node.relPath);
+            ok("目录统计能数出篇数（>0）", dStats.md > 0 && dStats.total >= dStats.md,
+                dStats.md + " 篇 / " + dStats.other + " 个附件");
+        }
+
+        /* ---- 格式校验规则 ---- */
+        const good = {
+            status: "done", visibility: "open", updated: "20261209010101123", token_count: 12,
+            AI_last_verified: "20261029043825880", AI_title: "《A》《B》", AI_tags: ["excel", "ocr"],
+            AI_freshness: "可用", AI_technical_depth: 40, AI_freshness_note: "还行",
+            AI_summary_short: "短摘要", AI_summary_long: "长摘要",
+            AI_take: "评价", AI_qa: "专家:\n问题?\n\n答:\n答案",
+        };
+        const issGood = FilesDiyPlugin.formatIssues(good);
+        ok("合规样本四项都空",
+            !issGood.missing.length && !issGood.empty.length && !issGood.fail.length && !issGood.warn.length,
+            JSON.stringify(issGood));
+
+        const bad = {
+            status: "done!", visibility: "open", updated: "2026", token_count: -1,
+            AI_freshness: "🟢 可用", AI_tags: [], AI_qa: "Q: 只有一半", AI_technical_depth: "abc",
+        };
+        const issBad = FilesDiyPlugin.formatIssues(bad);
+        ok("坏样本能报出格式错", issBad.fail.length === 6, issBad.fail.map((x) => x.key).join(","));
+        ok("空数组算「空值」而不是格式错", issBad.empty.indexOf("AI_tags") >= 0, issBad.empty.join(","));
+        ok("缺的键单独报", issBad.missing.length === 6, issBad.missing.join(","));
+        ok("值里带灯会被判格式错",
+            issBad.fail.some((x) => x.key === "AI_freshness" && /灯/.test(x.why)), JSON.stringify(issBad.fail));
+        ok("「仍可用」是合法历史写法",
+            FilesDiyPlugin.formatIssues(Object.assign({}, good, { AI_freshness: "仍可用" })).fail.length === 0);
+
+        /* ---- 实库巡检 ---- */
+        const report = plugin.openFormatReport();
+        ok("巡检覆盖整个白名单", report.scanned === index.items.length, report.scanned + " 篇");
+        ok("全库没有真格式错（yaml 缺空格 / 空数组都已修）",
+            report.totals.fail === 0, JSON.stringify(report.totals));
+        ok("超长单独计为警告，不混进格式错",
+            report.totals.warn > 0 && report.totals.fail === 0, report.totals.warn + " 项超长");
+        ok("@格式 筛不出东西（与巡检同一份结论）", index.search("@格式").length === 0,
+            index.search("@格式").length + " 篇");
+        ok("@缺键 能筛出模板没补齐的笔记", index.search("@缺键").length > 0,
+            index.search("@缺键").length + " 篇");
+        const modalR = plugin.lastFormatModal;
+        ok("报告弹窗已打开并列出条目", !!modalR && modalR.report.rows.length > 0,
+            modalR ? modalR.report.rows.length + " 条" : "无");
+        ok("报告文本可复制（含路径与原因）",
+            !!modalR && /超长:/.test(modalR.reportText()), (modalR && modalR.reportText().split("\n")[0]) || "");
+
+        /* ---- token 统计 ---- */
+        const sample = "---\r\ntoken_count: 0\r\nAI_title: x\r\n---\r\n\r\n# 标题\r\n\r\n中文五个字 ab cd\r\n";
+        const parts = FilesDiyPlugin.splitFrontmatter(sample);
+        ok("能拆出 frontmatter 与正文",
+            parts.hasFrontmatter && parts.body.indexOf("token_count") < 0 && parts.body.indexOf("中文五个字") >= 0);
+        const st = FilesDiyPlugin.analyzeBody(parts.body);
+        ok("汉字数与字符数分开统计", st.chineseCount === 7 && st.charCount > st.chineseCount,
+            JSON.stringify(st));
+        ok("统一倍率口径 = 字符数 × 0.55（与旧 Token 统计插件一致）",
+            FilesDiyPlugin.tokenCountOfContent(sample, { unified: 0.55 }) === Math.round(st.charCount * 0.55),
+            String(FilesDiyPlugin.tokenCountOfContent(sample, { unified: 0.55 })));
+        ok("中英分拆口径可用",
+            FilesDiyPlugin.tokenCountOfContent(sample, { split: true, cn: 0.5, en: 0.25 }) ===
+            Math.round(st.chineseCount * 0.5 + st.englishCount * 0.25));
+
+        const realFiles = vault.getMarkdownFiles();
+        const probe = realFiles.find((f) => realFiles.indexOf(f) % 97 === 0) || realFiles[0];
+        const probeText = require("fs").readFileSync(probe._abs, "utf8");
+        const calc = FilesDiyPlugin.tokenCountOfContent(probeText, { unified: 0.55 });
+        const realTok = Number((index.byPath.get(probe.path) || {}).tokens || 0);
+        ok("实库抽查：重算值与库里的 token_count 一致（±2%）",
+            Math.abs(calc - realTok) <= Math.max(10, realTok * 0.02),
+            probe.basename + " 算 " + calc + " / 库里 " + realTok);
+
+        /* 写盘只动那一行：processFrontMatter 会把整段 YAML 重新序列化，
+         * 块标量（AI_qa: |-）和空值写法都可能被改写，所以这里验证「只改数字」。 */
+        {
+            const fake = { path: ROOT + "/0_代码/_probe/_probe.md", extension: "md" };
+            const noKey = "---\r\nstatus: done\r\nAI_qa: |-\r\n  专家: 问题\r\n  答: 答案\r\n---\r\n\r\n中文正文中文\r\n";
+            const bakRead = vault.cachedRead;
+            const bakModify = vault.modify;
+            let written = null;
+            vault.cachedRead = async () => noKey;
+            ok("正文里没有 token_count 键时什么都不写（不新建字段）",
+                (await plugin.recountFile(fake)) === false && written === null);
+
+            const withKey = noKey.replace("status: done", "status: done\r\ntoken_count: 1");
+            vault.cachedRead = async () => withKey;
+            vault.modify = async (f, data) => { written = data; };
+            const expected = FilesDiyPlugin.tokenCountOfContent(withKey, { unified: 0.55 });
+            ok("有键时按正文重算并写回", (await plugin.recountFile(fake)) === true &&
+                new RegExp("^token_count: " + expected + "$", "m").test(written || ""),
+                "期望 " + expected + " / 写入 " + String(written || "").match(/token_count: .*/));
+            ok("除了那一行数字，其它字节一个没动（块标量 / CRLF 都保住了）",
+                written === withKey.replace(/^token_count: \d+$/m, "token_count: " + expected),
+                "长度 " + (written || "").length + " vs " + withKey.length);
+
+            vault.cachedRead = async () => (withKey.replace(/^token_count: \d+$/m, "token_count: " + expected));
+            ok("值已经是这个数就不再写盘（不刷面板）", (await plugin.recountFile(fake)) === false);
+
+            vault.cachedRead = bakRead;
+            vault.modify = bakModify;
+            delete vault.modify;
         }
     }
 
