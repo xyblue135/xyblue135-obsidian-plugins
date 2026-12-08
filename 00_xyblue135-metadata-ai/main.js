@@ -572,8 +572,8 @@ const FORMAT_CHECK_TARGETS = {
   freshness: "AI_freshness 的原始字符串（三选一：可用 / 部分可用 / 不可用，纯文本不带灯）",
   freshness_note: "AI_freshness_note 的原始字符串（多行块标量按原样，含换行）",
   last_verified: "AI_last_verified 的原始字符串（17 位时间戳 YYYYMMDDhhmmssSSS）",
-  status: "status 的原始字符串（done / undone，灯由 docs-logo 渲染，值里不带灯）",
-  visibility: "visibility 的原始字符串（open / unopen，灯由 docs-logo 渲染，值里不带灯）",
+  status: "status 的原始字符串（done / undone，灯由 quick-find 面板渲染，值里不带灯）",
+  visibility: "visibility 的原始字符串（open / unopen，灯由 quick-find 面板渲染，值里不带灯）",
   updated: "updated 的原始字符串（17 位时间戳 YYYYMMDDhhmmssSSS）",
   token_count: "token_count 的字符串形式（非负整数）",
 };
@@ -687,7 +687,7 @@ const DEFAULT_FORMAT_CHECKS = {
     enabled: true,
     rules: [
       "# 校验目标：status 的原始字符串",
-      "# 库内约定取值：done（完成）/ undone（未完成）——纯值不带灯，状态色由 docs-logo 渲染；空值按 empty 类计入",
+      "# 库内约定取值：done（完成）/ undone（未完成）——纯值不带灯，状态色由 quick-find 面板渲染；空值按 empty 类计入",
       "/^done$|^undone$/",
     ].join("\n"),
   },
@@ -695,7 +695,7 @@ const DEFAULT_FORMAT_CHECKS = {
     enabled: true,
     rules: [
       "# 校验目标：visibility 的原始字符串",
-      "# 库内约定取值：open（公开）/ unopen（未公开）——纯值不带灯，状态色由 docs-logo 渲染",
+      "# 库内约定取值：open（公开）/ unopen（未公开）——纯值不带灯，状态色由 quick-find 面板渲染",
       "/^open$|^unopen$/",
     ].join("\n"),
   },

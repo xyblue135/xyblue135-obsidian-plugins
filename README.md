@@ -37,16 +37,14 @@ xyblue135 的 Obsidian 插件合集（自研 14 个 + 打包的第三方 6 个�
 | `00_xyblue135-ai-search` | 1.1.2 | 本地召回 + AI 精排两阶段检索白名单文章，支持语义向量召回、标签/深度过滤、流式 AI 问答与引用跳转；**含面试问答模式**（ragfile 桥接 + 第一人称直答） |
 | `00_xyblue135-char-count-updater` | 4.1.4 | 按白名单更新 `token_count` 字段，中英文分倍率粗略估算 |
 | `00_xyblue135-docs-archiver` | 1.0.5 | 为 `my_blog/00_docs` 下笔记推荐归档文件夹：AI 推荐为主，本地打分兜底；一键移动（连同笔记同名目录与 `fu_jian` 整体搬移） |
-| `00_xyblue135-docs-logo` | 1.0.5 | 仅对白名单目录显示状态图标，支持文件夹 / Markdown / 自定义 SVG |
 | `00_xyblue135-docs-nav` | 0.3.4 | 五种交互视图浏览知识库：技能树、树状图、旭日图、矩形树图、标签星图（ECharts 内置） |
 | `00_xyblue135-files-hider` | 1.0.2 | 右键视觉隐藏指定文件夹，不影响搜索与其他插件访问 |
 | `00_xyblue135-image-zoom` | 1.4.4 | Shift + 滚轮临时调整正文图片尺寸，并提供可配置相框 |
-| `00_xyblue135-metadata-ai` | 0.10.2 | 用 OpenAI 兼容 API 维护 AI 摘要 / 标签 / 技术深度 / 时效性等 frontmatter 字段；**含模板补全**（新建笔记自动补齐缺失字段） |
+| `00_xyblue135-metadata-ai` | 0.10.3 | 用 OpenAI 兼容 API 维护 AI 摘要 / 标签 / 技术深度 / 时效性等 frontmatter 字段；**含模板补全**（新建笔记自动补齐缺失字段） |
 | `00_xyblue135-mirror` | 2.2.0 | 附件落在笔记同名目录下的 `fu_jian/`，同名笔记共享同一附件目录，引用计数保护删除 |
-| `00_xyblue135-quick-find` | 1.3.0 | **左侧栏干净目录树**（压平 `文章名/文章名.md`、隐藏 `fu_jian`）+ 拼音首字母搜索；行尾显示 `AI_freshness` 三档文字（可用 / 部分可用 / 不可用） |
+| `00_xyblue135-quick-find` | 1.6.0 | **左侧栏干净目录树**（压平 `文章名/文章名.md`、隐藏 `fu_jian`）+ 拼音首字母搜索；条件在树上剪枝（保留目录结构与「命中/总数」）；行内可选 AI_title / AI_tags / updated；`@undone` 带完成率与搁置统计、`@缺元` 查元数据缺项；可在选中目录下新建笔记（自带同名子目录）、右键交给 AI 补全。**已接管 docs-logo 的状态可见性与 undone-workbench 的待办工作流** |
 | `00_xyblue135-skill-miner` | 0.11.2 | 把 frontmatter 变成技能资产：技能矩阵、AI 技术画像、模拟面试、简历生成；**含岗位透镜**（目标岗位画像 + 缺口比对） |
 | `00_xyblue135-theme` | 1.1.2 | 无需写 CSS 即可自定义背景 / 文字 / 链接 / 标题 / 代码 / 标签等样式 |
-| `00_xyblue135-undone-workbench` | 0.1.3 | 筛选 `status: undone` 笔记并逐篇引导处理（缺失项分析 / 联动补全） |
 | `00_xyblue135-video-triage` | 0.1.2 | B 站链接 → 字幕 → 要点 → 知识库比对 → 三档判定 → 自动写信箱笔记 |
 
 ### 侧边栏图标显示规则
@@ -133,7 +131,7 @@ xyindex verify           # 结构 / 一致性 / 死链 / 能否真 load()
 - **插件的 `data.json` 不在本仓库**：自研插件的含明文 API Key，第三方插件的是个人界面配置，一并不入库。
 - `index.json`、`reports/`、`node_modules/` 等运行时产物、`*.bak` 备份均不跟踪。
 - 克隆本仓库到 `<vault>/.obsidian/plugins` 后，插件能正常加载；需要凭证的照 `data.example.json` 抄一份填上（见下节）。
-- `docs-logo` 的 `icons.json` / `whitelist.json` 不跟踪 —— 那是「某个库」的图标映射，换库就失效。
+- `docs-logo` 已于 2026-12-08 退役（状态在 quick-find 面板里可见），它的 `icons.json` / `whitelist.json` 从来不入库；`undone-workbench` 同批退役。两者的完整副本在 `D:\3共享\obsidian-plugins-retired-20261208`，需要时 `git checkout <commit> -- <path>` 也能拿回。
 
 ### 配置与密钥
 
