@@ -27,9 +27,8 @@
     display: flex;
     align-items: center;
     gap: 4px;
-    padding: 8px 10px 7px;
+    padding: 8px 10px 6px;
     flex: 0 0 auto;
-    border-bottom: 1px solid var(--background-modifier-border);
 }
 
 .qf-panel .qf-input {
@@ -88,6 +87,45 @@
 .qf-panel .qf-icon-btn .svg-icon {
     width: 15px;
     height: 15px;
+}
+
+/* ---------- 常用命令条（搜索框下一排小按钮） ---------- */
+
+.qf-panel .qf-presets {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    padding: 0 10px 7px;
+    flex: 0 0 auto;
+    border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.qf-panel .qf-chip {
+    flex: 0 0 auto;
+    height: 19px;
+    padding: 0 8px;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 10px;
+    background: var(--background-secondary);
+    color: var(--text-muted);
+    font-size: 11px;
+    line-height: 17px;
+    box-shadow: none;
+    cursor: pointer;
+}
+
+.qf-panel .qf-chip:hover {
+    color: var(--text-normal);
+    border-color: var(--background-modifier-border-hover);
+    background: var(--background-modifier-hover);
+}
+
+/* 该条件已经在输入框里 -> 点亮 */
+.qf-panel .qf-chip.is-on {
+    color: var(--text-on-accent);
+    background: var(--interactive-accent);
+    border-color: var(--interactive-accent);
 }
 
 /* ---------- 主体滚动区 ---------- */
@@ -270,26 +308,83 @@
     padding: 0;
 }
 
-/* ---------- 元数据标记（私密 / 过时 / 数值指标） ---------- */
+/* ---------- 私密笔记：整行 30% 透明度 ---------- */
 
-/* 私密笔记：名字降一档，和公开的区分开（全库 84 篇 unopen） */
-.qf-panel .qf-note.is-private .qf-wname {
+/* visibility: unopen（全库 84 篇）不再画任何标记 —— 灰方块在「可用」前面
+ * 看着像误入的排版符号。整行压到 30% 已经足够表达「这篇别外发」，
+ * 而且比小方块醒目得多。悬停 / 键盘选中时恢复，保证还能读、还能点。 */
+.qf-panel .qf-note.is-private {
+    opacity: 0.3;
+}
+
+.qf-panel .qf-note.is-private:hover,
+.qf-panel .qf-note.is-private.is-active {
+    opacity: 1;
+}
+
+/* ---------- 第二行补充信息（AI_title / AI_tags / updated） ---------- */
+
+/* 三个开关任一个打开，行变两行：第二行靠 flex-wrap 掉到下一行 */
+.qf-panel .qf-row.has-detail {
+    flex-wrap: wrap;
+    row-gap: 0;
+}
+
+/* 关键：换行的行里名字必须用 flex-basis 0。
+ * flexbox 先按「假设尺寸」断行、再在行内收缩，名字是长文本时假设尺寸 = 内容宽度，
+ * 于是它先占满第一行、把右边的时效标签甩到第二行去。
+ * basis 归 0 后假设尺寸不参与断行，名字再靠 grow 撑满剩余宽度。 */
+.qf-panel .qf-row.has-detail .qf-wname {
+    flex: 1 1 0;
+}
+
+.qf-panel .qf-detail {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 0 0 auto;
+    width: 100%;
+    box-sizing: border-box;
+    padding-bottom: 2px;
+    font-size: 10.5px;
+    line-height: 1.35;
+    color: var(--text-faint);
+    white-space: nowrap;
+}
+
+/* 三段里只有标题可以让位，标签和日期永远留在视野里 */
+.qf-panel .qf-detail > * {
+    flex: 0 0 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.qf-panel .qf-detail .qf-d-title {
+    flex: 0 1 auto;
+    min-width: 0;
+}
+
+.qf-panel .qf-detail .qf-d-tag {
     color: var(--text-muted);
 }
 
-/* 行尾 6px 小标记：形状 + 填充 + 颜色三重区分，几乎不占宽度 */
-.qf-panel .qf-flag {
-    flex: 0 0 auto;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
+.qf-panel .qf-detail .qf-d-time {
+    font-variant-numeric: tabular-nums;
 }
 
-/* 私密 = 灰色实心方块（持续属性，和时效文字分开） */
-.qf-panel .qf-flag[data-flag="private"] {
-    border-radius: 1px;
-    background: var(--text-faint);
-    opacity: 0.8;
+/* 只开「更新时间」时的行内日期（不单独占一行） */
+.qf-panel .qf-inline-time {
+    flex: 0 0 auto;
+    margin-left: 6px;
+    font-size: 10px;
+    color: var(--text-faint);
+    font-variant-numeric: tabular-nums;
+}
+
+/* 和第一行的名字左对齐（躲开 7px 状态灯 + 6px gap） */
+.qf-panel .qf-row.has-dot .qf-detail {
+    width: calc(100% - 13px);
+    margin-left: 13px;
 }
 
 /* ---------- 时效文字（可用 / 部分可用 / 不可用） ---------- */
@@ -413,6 +508,10 @@
 
 .qf-modal .qf-head {
     padding: 12px 14px 10px;
+}
+
+.qf-modal .qf-presets {
+    padding: 0 14px 10px;
 }
 
 .qf-modal .qf-input {

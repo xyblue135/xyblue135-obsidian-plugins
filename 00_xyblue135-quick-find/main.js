@@ -21,8 +21,12 @@ const DEFAULT_SETTINGS = {
     ribbonIcon: false,          // 不往最左边那根竖条加图标
     defaultExpandDepth: 1,      // 首次展开到第几层
     showStatusDot: true,
-    showMetaFlags: true,        // 行尾标记：时效文字 + 私密方块
+    showMetaFlags: true,        // 行尾时效文字（私密不再画方块，改整行 30% 透明度）
     showFreshAll: true,         // true = 每行都显示可用/部分可用/不可用；false = 只显示需要处理的
+    /* 第二行补充信息 —— 默认全关：左侧栏不拉宽时一行放不下，开了要给面板留地方 */
+    showAiTitle: false,         // AI_title（和笔记名不一样时才显示）
+    showAiTags: false,          // AI_tags（最多 3 个）
+    showUpdated: false,         // updated 时间戳
     expandedDirs: null,         // null = 未初始化，按 defaultExpandDepth 展开
 };
 
@@ -161,6 +165,29 @@ const STATUS_LABEL = { done: "完成", undone: "未完成", open: "公开", unop
 /* 时效三档：2026-12-08 起 frontmatter 里就是纯文本，不再带灯 */
 const FRESH_LABEL = { fresh: "可用", stale: "部分可用", old: "不可用" };
 
+/* 搜索框下面的常用命令：点一下填进输入框，再点一下取消。
+ * 第一项就是「未完成」——每天最常干的事是找还没写完的那几篇。 */
+const PRESETS = [
+    { label: "未完成", token: "@undone", hint: "status: undone" },
+    { label: "私密", token: "@unopen", hint: "visibility: unopen（树里整行 30% 透明度）" },
+    { label: "需复核", token: "@过时", hint: "AI_freshness: 部分可用 + 不可用" },
+    { label: "空壳", token: "@空", hint: "token_count < 100" },
+    { label: "长篇", token: "@长2000", hint: "token_count >= 2000" },
+];
+
+/* 同类条件互斥：已经写了 @done 再点「未完成」，要先把 @done 摘掉，
+ * 否则两个 AND 起来恒为空集，看起来像「点了没反应」。 */
+const SLOT_PATTERNS = {
+    status: /^@(done|undone|todo|pending|ok|finish|un)$/i,
+    vis: /^@(open|unopen|private|priv|public|pub)$/i,
+    fresh: /^@(可用|部分可用|不可用|过时|旧|新)$/i,
+    size: /^@(空|短|长|长\d+)$/i,
+};
+function slotOfToken(token) {
+    for (const k of Object.keys(SLOT_PATTERNS)) if (SLOT_PATTERNS[k].test(token)) return k;
+    return null;
+}
+
 /* frontmatter 的时间是 17 位 yyyyMMddHHmmssSSS 字符串（updated / AI_last_verified） */
 function parseStamp(v) {
     const s = String(v == null ? "" : v).trim();
@@ -238,7 +265,13 @@ class QuickFindIndex {
             const fm = (app.metadataCache.getFileCache(file) || {}).frontmatter || {};
             const name = file.basename;
             const { py, index } = buildPy(name);
-            const title = fm.AI_title || "";
+            /* AI_title 在库里是 YAML 列表（2~3 个候选标题），metadataCache 给的是数组。
+             * 以前直接 String(array) 会拼成「《a》,《b》,《c》」一整串，塞到窄面板里全是别名。
+             * 现在拆开：title = 主标题（第一个），titles 全留着给搜索和悬停用。 */
+            const titles = (Array.isArray(fm.AI_title) ? fm.AI_title : [fm.AI_title])
+                .map((t) => String(t == null ? "" : t).trim())
+                .filter(Boolean);
+            const title = titles[0] || "";
             const tags = Array.isArray(fm.AI_tags) ? fm.AI_tags.map(String) : (fm.tags ? String(fm.tags).split(/[,\s]+/).filter(Boolean) : []);
             const status = String(fm.status || "").replace(/^[🟢🔴🟡⚪]\s*/u, "").trim().toLowerCase();
             const vis = String(fm.visibility || "").replace(/^[🟢🔴🟡⚪]\s*/u, "").trim().toLowerCase();
@@ -252,7 +285,8 @@ class QuickFindIndex {
                 rel,
                 dirRel: rel.indexOf("/") >= 0 ? rel.slice(0, rel.lastIndexOf("/")) : "",
                 title,
-                titleLower: String(title).toLowerCase(),
+                titles,
+                titleLower: String(titles.join(" ") || "").toLowerCase(),
                 tags,
                 tagsLower: tags.map((t) => String(t).toLowerCase()),
                 /* 进度：done / undone */
@@ -576,6 +610,7 @@ class FinderPanel {
         this.mode = "tree";
         this.active = 0;
         this.rows = [];
+        this.chips = [];
         this.expanded = null;
         this.destroyed = false;
         this._saveTimer = 0;
@@ -612,6 +647,10 @@ class FinderPanel {
         this.iconBtn(tools, "chevrons-down", "全部展开", () => this.expandAll(true));
         this.iconBtn(tools, "chevrons-up", "全部折叠", () => this.expandAll(false));
 
+        /* 常用命令条：把最高频的几个 @ 条件做成按钮，省得记语法 */
+        this.presetsEl = root.createDiv({ cls: "qf-presets" });
+        this.renderPresets();
+
         this.body = root.createDiv({ cls: "qf-body" });
 
         this.render();
@@ -630,7 +669,7 @@ class FinderPanel {
     }
 
     focus() {
-        if (this.input) this.input.focus();
+        if (this.input && this.input.focus) this.input.focus();
     }
 
     iconBtn(parent, icon, title, handler) {
@@ -642,10 +681,55 @@ class FinderPanel {
         return btn;
     }
 
+    /* ---------- 常用命令条 ---------- */
+
+    renderPresets() {
+        const box = this.presetsEl;
+        if (!box) return;
+        box.empty();
+        this.chips = [];
+        for (const p of PRESETS) {
+            const btn = box.createEl("button", { cls: "qf-chip", text: p.label });
+            btn.dataset.token = p.token;
+            btn.title = p.token + "\n" + p.hint + "\n（再点一次取消）";
+            btn.addEventListener("click", (e) => {
+                if (e && e.preventDefault) e.preventDefault();
+                this.applyPreset(p.token);
+            });
+            this.chips.push({ el: btn, token: p.token });
+        }
+        this.syncPresets();
+    }
+
+    /* 输入框里已经有这个条件 -> 按钮点亮 */
+    syncPresets() {
+        const toks = String((this.input && this.input.value) || "").trim().split(/\s+/).filter(Boolean);
+        for (const c of this.chips || []) c.el.toggleClass("is-on", toks.indexOf(c.token) >= 0);
+    }
+
+    /* 点按钮 = 改输入框里的条件，和手打完全等价（不另开一套过滤逻辑） */
+    applyPreset(token) {
+        if (!this.input) return;
+        const cur = String(this.input.value || "").trim();
+        let toks = cur ? cur.split(/\s+/).filter(Boolean) : [];
+        const at = toks.indexOf(token);
+        if (at >= 0) {
+            toks.splice(at, 1);                       // 再点一次 = 取消
+        } else {
+            const slot = slotOfToken(token);
+            if (slot) toks = toks.filter((t) => !SLOT_PATTERNS[slot].test(t));
+            toks.push(token);
+        }
+        this.input.value = toks.join(" ");
+        this.onInput();
+        this.focus();
+    }
+
     /* ---------- 渲染分派 ---------- */
 
     render() {
         if (!this.input || this.destroyed) return;
+        this.syncPresets();
         const q = String(this.input.value || "").trim();
         if (q) this.renderSearch(this.input.value);
         else this.renderTree();
@@ -660,6 +744,7 @@ class FinderPanel {
 
     onInput() {
         const q = String(this.input.value || "").trim();
+        this.syncPresets();
         if (q) this.renderSearch(this.input.value);
         else this.renderTree();
     }
@@ -776,6 +861,7 @@ class FinderPanel {
         const row = this.body.createDiv({ cls: "qf-row qf-note" });
         row.style.paddingLeft = (6 + Math.max(0, depth - 1) * 13 + 15) + "px";
         if (this.settings.showStatusDot !== false) {
+            row.addClass("has-dot");
             const dot = row.createSpan({ cls: "qf-dot" });
             if (item.status) {
                 dot.dataset.status = item.status;
@@ -784,11 +870,13 @@ class FinderPanel {
                 dot.addClass("is-none");
             }
         }
-        if (item.status === "undone") row.addClass("is-undone");
+        /* 私密不再画标记：整行压到 30% 透明度（CSS 里 .qf-note.is-private） */
         if (item.visibility === "unopen") row.addClass("is-private");
+        if (item.status === "undone") row.addClass("is-undone");
         const name = row.createSpan({ cls: "qf-wname" });
         name.innerHTML = highlightName(item.name, null);
         this.flagDots(row, item);
+        this.detailLine(row, item);
         row.title = this.tooltip(item);
         row.addEventListener("click", (e) => {
             this.focus();
@@ -801,16 +889,11 @@ class FinderPanel {
         return row;
     }
 
-    /* 行尾：时效文字（可用 / 部分可用 / 不可用）+ 私密灰方块。
-     * 时效改成文字是因为三档的语义要靠字看，圆点分不出「部分」和「完全」。
+    /* 行尾只剩时效文字（可用 / 部分可用 / 不可用）。
+     * 私密以前在这里画一个灰方块，现在整行已经是 30% 透明度，方块纯属噪音，已删。
      * 只显示需要处理的（stale / old）可以关掉 showFreshAll。 */
     flagDots(parent, item) {
         if (this.settings.showMetaFlags === false) return;
-        if (item.visibility === "unopen") {
-            const d = parent.createSpan({ cls: "qf-flag" });
-            d.dataset.flag = "private";
-            d.title = "私密 · visibility: unopen";
-        }
         if (!item.freshness) return;
         if (item.freshness === "fresh" && this.settings.showFreshAll === false) return;
         const label = parent.createSpan({ cls: "qf-fresh" });
@@ -819,11 +902,50 @@ class FinderPanel {
         label.title = "AI_freshness: " + FRESH_LABEL[item.freshness];
     }
 
+    /* 第二行：AI_title / AI_tags / updated —— 不点进去也能知道这篇在讲什么。
+     * 三段各自是 flex 子项：标题可收缩（被截断的永远是标题），标签和日期不收缩，
+     * 所以窄栏里也一定能看到「#标签 2026-08-06」。
+     * 三个开关默认全关；开了以后行变成两行，面板要拉宽一点才看得全。 */
+    detailParts(item) {
+        const s = this.settings;
+        const out = [];
+        if (s.showAiTitle) {
+            const t = String(item.title || "").trim();
+            if (t && t !== item.name) out.push({ cls: "qf-d-title", text: t });
+        }
+        if (s.showAiTags && item.tags.length) {
+            /* 只放 2 个：第 3 个标签会再吃掉 50px，标题就只剩十几个字了。
+             * 完整标签在悬停提示里。 */
+            out.push({ cls: "qf-d-tag", text: item.tags.slice(0, 2).map((t) => "#" + t).join(" ") });
+        }
+        if (s.showUpdated && item.updated) {
+            out.push({ cls: "qf-d-time", text: fmtDate(item.updated) });
+        }
+        return out;
+    }
+
+    detailLine(parent, item) {
+        const parts = this.detailParts(item);
+        if (!parts.length) return null;
+        /* 只开了「更新时间」时，一个日期不值得单独占一行，直接挂在第一行末尾 */
+        if (parts.length === 1 && parts[0].cls === "qf-d-time") {
+            const el = parent.createSpan({ cls: "qf-inline-time", text: parts[0].text });
+            el.title = "updated: " + parts[0].text;
+            return el;
+        }
+        parent.addClass("has-detail");
+        const box = parent.createDiv({ cls: "qf-detail", title: parts.map((p) => p.text).join("  ·  ") });
+        for (const p of parts) box.createSpan({ cls: p.cls, text: p.text });
+        return box;
+    }
+
     /* 悬停详情：路径 / AI 标题 / 摘要 / 指标一行 / 时效说明 */
     tooltip(item) {
         const lines = [];
         if (item.rel) lines.push(item.rel);
-        if (item.title && item.title !== item.name) lines.push(item.title);
+        /* AI_title 是候选标题列表：主标题一行，别名各占一行（和笔记名重复的不再重复写） */
+        const alt = (item.titles || []).filter((t) => t && t !== item.name);
+        if (alt.length) lines.push(alt.join("\n"));
         if (item.summary) { lines.push(""); lines.push(item.summary); }
         const bits = [];
         if (item.status) bits.push(STATUS_LABEL[item.status]);
@@ -891,6 +1013,9 @@ class FinderPanel {
         if (it.freshness && (it.freshness !== "fresh" || this.settings.showFreshAll !== false)) {
             meta.createSpan({ cls: "qf-badge qf-badge-fresh is-" + it.freshness, text: FRESH_LABEL[it.freshness] });
         }
+        if (this.settings.showAiTitle && it.title && it.title !== it.name) {
+            meta.createSpan({ cls: "qf-title", text: it.title });
+        }
         if (it.depth != null && !this.compact) meta.createSpan({ cls: "qf-num", text: "深度" + it.depth });
         if (it.tokens) {
             meta.createSpan({
@@ -898,8 +1023,9 @@ class FinderPanel {
                 text: it.tokens >= 1000 ? (it.tokens / 1000).toFixed(1) + "k字" : it.tokens + "字",
             });
         }
+        if (this.settings.showUpdated && it.updated) meta.createSpan({ cls: "qf-num", text: fmtDate(it.updated) });
         if (it.dirRel) meta.createSpan({ cls: "qf-dir", text: it.dirRel });
-        if (!this.compact && it.tags.length) {
+        if ((!this.compact || this.settings.showAiTags) && it.tags.length) {
             for (const t of it.tags.slice(0, 3)) meta.createSpan({ cls: "qf-tag", text: "#" + t });
         }
         if (!this.compact && it.summary) main.createDiv({ cls: "qf-summary", text: it.summary });
@@ -1156,7 +1282,7 @@ class QuickFindSettingTab extends obsidian_1.PluginSettingTab {
 
         new obsidian_1.Setting(containerEl)
             .setName("显示元数据标记")
-            .setDesc("笔记行尾：灰色方块 = 私密（visibility: unopen），右侧文字 = AI_freshness 时效（可用 / 部分可用 / 不可用）。")
+            .setDesc("笔记行尾的时效文字（可用 / 部分可用 / 不可用）。私密不再单独画方块，改为把整行压到 30% 透明度。")
             .addToggle((t) => t
                 .setValue(this.plugin.settings.showMetaFlags !== false)
                 .onChange(async (v) => {
@@ -1172,6 +1298,45 @@ class QuickFindSettingTab extends obsidian_1.PluginSettingTab {
                 .setValue(this.plugin.settings.showFreshAll !== false)
                 .onChange(async (v) => {
                     this.plugin.settings.showFreshAll = v;
+                    await this.plugin.saveSettings();
+                    this.plugin.refreshViews();
+                }));
+
+        containerEl.createEl("h4", { text: "第二行补充信息" });
+        containerEl.createEl("p", { cls: "setting-item-description" }).setText(
+            "勾选后笔记行变成两行：第一行名字 + 时效，第二行放这些内容，不点进去也能知道这篇在讲什么。" +
+            "第二行会占宽度，建议把左侧面板拉宽一些（拖分隔条）。三个都关时回到默认的单行：状态灯 + 私密透明度 + 时效三档。"
+        );
+
+        new obsidian_1.Setting(containerEl)
+            .setName("显示 AI_title")
+            .setDesc("frontmatter 里的 AI_title（与笔记名重复时不显示，省一行字）。")
+            .addToggle((t) => t
+                .setValue(!!this.plugin.settings.showAiTitle)
+                .onChange(async (v) => {
+                    this.plugin.settings.showAiTitle = v;
+                    await this.plugin.saveSettings();
+                    this.plugin.refreshViews();
+                }));
+
+        new obsidian_1.Setting(containerEl)
+            .setName("显示 AI_tags")
+            .setDesc("frontmatter 里的 AI_tags，最多显示 3 个（写成 #标签）。")
+            .addToggle((t) => t
+                .setValue(!!this.plugin.settings.showAiTags)
+                .onChange(async (v) => {
+                    this.plugin.settings.showAiTags = v;
+                    await this.plugin.saveSettings();
+                    this.plugin.refreshViews();
+                }));
+
+        new obsidian_1.Setting(containerEl)
+            .setName("显示更新时间")
+            .setDesc("frontmatter 里的 updated（17 位时间戳，显示成 2026-12-08；没有就用文件修改时间）。")
+            .addToggle((t) => t
+                .setValue(!!this.plugin.settings.showUpdated)
+                .onChange(async (v) => {
+                    this.plugin.settings.showUpdated = v;
                     await this.plugin.saveSettings();
                     this.plugin.refreshViews();
                 }));
@@ -1333,3 +1498,5 @@ module.exports.FinderPanel = FinderPanel;
 module.exports.QuickFindIndex = QuickFindIndex;
 module.exports.normalizeFreshness = normalizeFreshness;
 module.exports.FRESH_LABEL = FRESH_LABEL;
+module.exports.PRESETS = PRESETS;
+module.exports.slotOfToken = slotOfToken;

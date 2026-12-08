@@ -364,10 +364,19 @@ function ok(name, cond, detail) {
         const byTime = idx.search("@undone ~时间");
         ok("~时间 按更新时间降序", descCheck(byTime, "updated"), byTime.length + " 条");
 
-        // 渲染：树行挂了私密 / 过时标记
+        // 渲染：私密不再画方块，改成整行 30% 透明度
         panel.expandAll(true);
-        const flagged = panel.rows.filter((r) => r.el.children.some((c) => c.hasClass("qf-flag")));
-        ok("树里私密/过时笔记带行尾标记", flagged.length > 0, flagged.length + " 行带标记");
+        const flagEls = panel.rows.filter((r) => r.el.children.some((c) => c.hasClass("qf-flag")));
+        ok("私密灰方块已移除（DOM 里没有 qf-flag）", flagEls.length === 0, flagEls.length + " 行还带方块");
+        const privRows = panel.rows.filter((r) => r.kind === "note" && r.el.hasClass("is-private"));
+        const privItems = panel.rows.filter((r) => r.kind === "note" && r.node.item.visibility === "unopen").length;
+        ok("私密笔记整行挂 is-private", privRows.length === privItems && privItems > 0,
+            privRows.length + " / " + privItems + " 行");
+
+        const cssText = require("fs").readFileSync(require("path").join(__dirname, "..", "styles.css"), "utf8");
+        ok("样式里私密整行 30% 透明度",
+            /\.qf-note\.is-private\s*\{[^}]*opacity:\s*0?\.3/.test(cssText),
+            "opacity .3 + hover/active 恢复");
 
         // 悬停详情
         const someItem = all.filter((i) => i.summary && i.depth != null)[0];
@@ -432,7 +441,119 @@ function ok(name, cond, detail) {
             byTier.old.length + " 条");
 
         console.log("    私密 " + unopenRes.length + " / 过时 " + stale.length +
-            " / 深度>=50 " + deep.length + " / 空壳 " + emptyRes.length + " / 带标记行 " + flagged.length);
+            " / 深度>=50 " + deep.length + " / 空壳 " + emptyRes.length +
+            " / 私密行 " + privRows.length);
+    }
+
+    /* ---- 11. 常用命令条 + 第二行补充信息 ---- */
+    console.log("\n=== 11. 常用命令条 + 第二行详情 ===");
+    {
+        const PRESETS = QuickFindPlugin.PRESETS;
+        ok("常用命令第一项是「未完成」", !!PRESETS[0] && PRESETS[0].token === "@undone",
+            PRESETS[0] ? PRESETS[0].label + " -> " + PRESETS[0].token : "空");
+        ok("每个常用命令都有 label/token/hint", PRESETS.every((p) => p.label && p.token && p.hint),
+            PRESETS.length + " 个");
+
+        panel.input.value = "";
+        panel.render();
+        ok("命令条渲染出按钮", panel.chips.length === PRESETS.length, panel.chips.length + " 个");
+        ok("按钮文案与配置一致",
+            panel.chips.map((c) => c.el.textContent).join(",") === PRESETS.map((p) => p.label).join(","),
+            panel.chips.map((c) => c.el.textContent).join(" "));
+
+        // 点第一个 = 筛未完成
+        panel.chips[0].el.dispatch("click");
+        ok("点「未完成」填入 @undone", panel.input.value === "@undone", JSON.stringify(panel.input.value));
+        ok("点完切到搜索结果且全是 undone",
+            panel.mode === "search" && panel.rows.length > 0 &&
+            panel.rows.every((r) => r.node.item.status === "undone"),
+            panel.rows.length + " 条");
+        ok("已生效的按钮点亮", panel.chips[0].el.hasClass("is-on"));
+
+        panel.chips[0].el.dispatch("click");
+        ok("再点一次取消（回到目录树）", panel.input.value === "" && panel.mode === "tree",
+            JSON.stringify(panel.input.value));
+        ok("取消后按钮熄灭", !panel.chips[0].el.hasClass("is-on"));
+
+        panel.input.value = "docker";
+        panel.applyPreset("@undone");
+        ok("手打文本与命令按钮并存",
+            panel.input.value.indexOf("docker") >= 0 && panel.input.value.indexOf("@undone") >= 0,
+            panel.input.value);
+
+        panel.input.value = "@done";
+        panel.applyPreset("@undone");
+        ok("同类条件互斥（@done 被换掉，不会 AND 成空集）", panel.input.value === "@undone",
+            JSON.stringify(panel.input.value));
+        ok("互斥后仍有结果", index.search(panel.input.value).length > 0,
+            index.search(panel.input.value).length + " 条");
+
+        // 第二行：默认关
+        panel.input.value = "";
+        panel.expandAll(true);
+        const detailsOff = panel.rows.filter((r) => r.el.children.some((c) => c.hasClass("qf-detail")));
+        ok("默认不显示第二行（仍是单行版面）", detailsOff.length === 0, detailsOff.length + " 行有第二行");
+
+        plugin.settings.showAiTitle = true;
+        plugin.settings.showAiTags = true;
+        plugin.settings.showUpdated = true;
+        panel.expandAll(true);
+        const noteRows = panel.rows.filter((r) => r.kind === "note");
+        const withDetail = noteRows.filter((r) => r.el.children.some((c) => c.hasClass("qf-detail")));
+        const withTitle = noteRows.filter((r) => r.node.item.title && r.node.item.title !== r.node.item.name).length;
+        ok("开启后 AI_title 不重复名字的笔记都出第二行", withDetail.length >= withTitle && withTitle > 0,
+            withDetail.length + " 行 / 不重复标题 " + withTitle + " 篇");
+        ok("第二行同时给行挂 has-detail（允许换行）",
+            noteRows.filter((r) => r.el.hasClass("has-detail")).length === withDetail.length,
+            withDetail.length + " 行");
+
+        const sample = noteRows.find((r) => r.node.item.title && r.node.item.title !== r.node.item.name &&
+            r.node.item.tags.length && r.node.item.updated);
+        const detEl = sample && sample.el.children.find((c) => c.hasClass("qf-detail"));
+        /* 假 DOM 的 textContent 只返回自身文本，容器得拼子节点 */
+        const detText = detEl ? detEl.children.map((c) => c.textContent).join("  ") : "";
+        ok("第二行同时含 AI_title / #标签 / updated 日期",
+            !!detEl && detText.indexOf(sample.node.item.title) >= 0 &&
+            detText.indexOf("#") >= 0 && /\d{4}-\d{2}-\d{2}/.test(detText),
+            detText.slice(0, 70));
+
+        // AI_title 是 YAML 列表：只把主标题放第二行，别名留给搜索与悬停
+        const multi = index.items.find((i) => i.titles.length > 1);
+        ok("AI_title 列表拆成 title(主) + titles(全)",
+            !!multi && multi.title === multi.titles[0] && multi.title.indexOf("《") >= 0,
+            multi ? multi.title + " / 共 " + multi.titles.length + " 个" : "无多标题样本");
+        ok("搜索仍能命中别名（titleLower 保留全部标题）",
+            !!multi && index.search(multi.titles[1]).some((r) => r.item.path === multi.path),
+            multi ? "别名：" + multi.titles[1] : "-");
+        const detTitleEl = detEl && detEl.children.find((c) => c.hasClass("qf-d-title"));
+        ok("第二行的标题只有主标题（不含别名串）",
+            !!detTitleEl && detTitleEl.textContent === sample.node.item.title,
+            detTitleEl ? detTitleEl.textContent : "无");
+
+        // 搜索结果里也要认这三个开关
+        const resRow = panel.resultRow(index.search("docker")[0]);
+        const resMain = resRow.children.find((c) => c.hasClass("qf-main"));
+        const resMeta = resMain && resMain.children.find((c) => c.hasClass("qf-meta"));
+        ok("搜索结果行也吃这三个开关",
+            !!resMeta && resMeta.children.some((c) => c.hasClass("qf-title")),
+            resMeta ? resMeta.children.map((c) => Array.from(c._cls).join(".")).join(" | ") : "无 meta");
+
+        // 只开「更新时间」：日期挂在第一行末尾，不单独占一行
+        plugin.settings.showAiTitle = false;
+        plugin.settings.showAiTags = false;
+        plugin.settings.showUpdated = true;
+        panel.expandAll(true);
+        ok("只开更新时间时日期不单独占一行",
+            panel.rows.filter((r) => r.kind === "note" && r.el.children.some((c) => c.hasClass("qf-detail"))).length === 0 &&
+            panel.rows.filter((r) => r.kind === "note" && r.el.children.some((c) => c.hasClass("qf-inline-time"))).length > 0,
+            "行内 qf-inline-time");
+
+        plugin.settings.showAiTitle = false;
+        plugin.settings.showAiTags = false;
+        plugin.settings.showUpdated = false;
+        panel.expandAll(true);
+        ok("三个开关关掉后回到单行",
+            panel.rows.filter((r) => r.kind === "note" && r.el.children.some((c) => c.hasClass("qf-detail"))).length === 0);
     }
 
     console.log("\n" + "=".repeat(48));
