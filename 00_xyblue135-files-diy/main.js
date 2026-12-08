@@ -744,6 +744,7 @@ class FinderPanel {
         this.filter = null;              // 当前筛选（null = 没筛，整棵树）
         this.destroyed = false;
         this._saveTimer = 0;
+        this.newbarFolder = null;         // 新建条当前的目标目录（右键点的那个）
         this.onEscape = null;
     }
 
@@ -861,6 +862,9 @@ class FinderPanel {
     openNewBar(folder) {
         if (!this.newbarEl) return;
         const f = folder == null ? this.newNoteFolder() : folder;
+        /* 记住这次的目标目录：右键 A 目录后，键盘选中可能还停在 B，
+         * 提交时若重新按「当前选中」推断，就会建到 B 去。 */
+        this.newbarFolder = f;
         /* 显示时剥掉白名单前缀：面板太窄，`00-files-diy-…/0_代码` 会把输入框挤没，
          * 只留「相对白名单根」的那一段（多层用 " / " 连起来）。真实路径仍在 title 里。 */
         const rootName = String(this.index.roots[0] || "库根").split("/").filter(Boolean).pop() || "库根";
@@ -878,6 +882,7 @@ class FinderPanel {
     }
 
     closeNewBar() {
+        this.newbarFolder = null;
         if (!this.newbarEl) return;
         this.newbarEl.addClass("is-hidden");
         if (this.newbarInput) this.newbarInput.value = "";
@@ -899,7 +904,8 @@ class FinderPanel {
     async commitNewNote() {
         const name = sanitizeNoteName(this.newbarInput && this.newbarInput.value);
         if (!name) { new obsidian_1.Notice("先写个笔记名"); return; }
-        const folder = this.newNoteFolder();
+        /* 优先用打开新建条时记下的目录（右键点的那个），没有再按当前选中推断 */
+        const folder = this.newbarFolder == null ? this.newNoteFolder() : this.newbarFolder;
         const vault = this.app.vault;
         let path = newNotePath(folder, name);
         let i = 2;

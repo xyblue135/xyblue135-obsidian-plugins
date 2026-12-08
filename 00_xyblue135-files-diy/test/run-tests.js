@@ -936,7 +936,7 @@ function ok(name, cond, detail) {
             panel.newbarDir.textContent.indexOf(fRow.node.name) >= 0,
             "行数 " + panel.rows.length + " / 目标 " + panel.newbarDir.textContent);
         panel.closeNewBar();
-        panel.openNewBar("0_代码");
+        panel.openNewBar(ROOT + "/0_代码");
         ok("点 + 展开新建条并指向当前目录",
             !panel.newbarEl.hasClass("is-hidden") && panel.newbarDir.textContent.indexOf("0_代码") >= 0,
             panel.newbarDir.textContent);
@@ -1015,6 +1015,21 @@ function ok(name, cond, detail) {
                 ok("右键新建指向被点的那个目录",
                     !panel.newbarEl.hasClass("is-hidden") && panel.newbarDir.title.indexOf(folderRow.node.relPath) >= 0,
                     panel.newbarDir.title);
+
+                /* 关键：右键 A 目录时，键盘选中可能还停在 B ——
+                 * 提交必须落在 A，不能按「当前选中」重新推断。 */
+                const other = panel.rows.find((r) => r.kind === "folder" && r.node !== folderRow.node);
+                panel.active = other ? panel.rows.indexOf(other) : 0;
+                const writes2 = [];
+                vault.create = async (p) => { writes2.push(p); return { path: p }; };
+                vault.createFolder = async (p) => { writes2.push("dir:" + p); };
+                panel.newbarInput.value = "右键落点";
+                await panel.commitNewNote();
+                ok("右键目录后提交，不会被当前选中带跑偏",
+                    writes2.some((w) => w === folderRow.node.relPath + "/右键落点/右键落点.md"),
+                    writes2.filter((w) => !String(w).startsWith("dir:")).join(" | ") || "无");
+                delete vault.create;
+                delete vault.createFolder;
                 panel.closeNewBar();
             }
         }
