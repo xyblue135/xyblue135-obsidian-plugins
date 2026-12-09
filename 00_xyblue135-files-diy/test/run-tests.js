@@ -294,6 +294,57 @@ function textOf(el) {
         ok("再点一次能折叠", panel.rows.length === tree.children.length, panel.rows.length + " 行");
     }
 
+    /* ---- 9a. 展开/折叠的滚动锚点：点谁，谁就留在原地 ----
+     * 真机症状：点一个子目录，它会自己跳到列表顶部或底部。
+     * 原因是整棵树重建时 body.empty() 让 scrollTop 被钳到 0（=跳顶部），
+     * 紧接着 revealNode 的 scrollIntoView('nearest') 又把该行贴到底边（=跳底部）。
+     * 这里用假布局（每行 20px、视口 400px）复现并锁死「屏幕位置不变」。 */
+    console.log("\n=== 9a. 展开/折叠的滚动锚点 ===");
+    {
+        const bodyEl = panel.body;
+        panel.expandAll(true);
+        bodyEl.scrollTop = 400;
+        const idxIn = (el) => bodyEl.children.indexOf(el);
+        global.__qf_rect = (el) => {
+            if (el === bodyEl) return { top: 0, height: 400, left: 0, right: 0, bottom: 400, width: 320 };
+            const i = idxIn(el);
+            if (i < 0) return null;
+            const top = i * 20 - bodyEl.scrollTop;
+            return { top, height: 20, left: 0, right: 320, bottom: top + 20, width: 320 };
+        };
+        const paintArgs = [];
+        const origPaint = panel.paint.bind(panel);
+        panel.paint = (s) => { paintArgs.push(s); return origPaint(s); };
+
+        const foldersNow = panel.rows.filter((r) => r.kind === "folder" && r.node.children.length);
+        const target = foldersNow[Math.min(6, foldersNow.length - 1)];
+        ok("找到一个有子项的目录做测试", !!target, target ? target.node.relPath : "无");
+        if (target) {
+            const node = target.node;
+            const wantTop = idxIn(target.el) * 20 - bodyEl.scrollTop;   // 屏幕上应该在的位置
+            const before = panel.rows.length;
+
+            target.el.dispatch("click");                               // 折叠
+            const row2 = panel.rows.find((r) => r.node === node);
+            ok("折叠：目录行数变少", panel.rows.length < before, before + " -> " + panel.rows.length);
+            ok("折叠：被点的行屏幕位置不变", !!row2 && (idxIn(row2.el) * 20 - bodyEl.scrollTop) === wantTop,
+                row2 ? (idxIn(row2.el) * 20 - bodyEl.scrollTop) + " vs " + wantTop : "行丢了");
+            ok("折叠：没有把树甩回顶部", bodyEl.scrollTop !== 0, "scrollTop " + bodyEl.scrollTop);
+            ok("折叠：锚点模式不走 scrollIntoView", paintArgs[paintArgs.length - 1] === false, String(paintArgs[paintArgs.length - 1]));
+            ok("折叠：当前行仍是被点的目录", panel.rows[panel.active] && panel.rows[panel.active].node === node);
+
+            row2.el.dispatch("click");                                 // 再展开
+            const row3 = panel.rows.find((r) => r.node === node);
+            ok("展开：被点的行屏幕位置仍不变", !!row3 && (idxIn(row3.el) * 20 - bodyEl.scrollTop) === wantTop,
+                row3 ? (idxIn(row3.el) * 20 - bodyEl.scrollTop) + " vs " + wantTop : "行丢了");
+            ok("展开：子项长在这行下面", !!row3 && idxIn(panel.rows[panel.rows.indexOf(row3) + 1] && panel.rows[panel.rows.indexOf(row3) + 1].el) > idxIn(row3.el));
+        }
+
+        global.__qf_rect = null;
+        panel.paint = origPaint;
+        panel.expandAll(false);
+    }
+
     /* ---- 9b. 筛选 = 在树上剪枝（不是切到扁平列表） ---- */
     console.log("\n=== 9b. 筛选保留目录结构 ===");
     const ancestryOk = (rows) => {

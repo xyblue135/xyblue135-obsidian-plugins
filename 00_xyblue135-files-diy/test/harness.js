@@ -166,7 +166,21 @@ class FakeMetadataCache {
 function makeEl() {
     const el = {
         children: [], _cls: new Set(), _text: "", style: {}, dataset: {}, attrs: {},
-        empty() { this.children.length = 0; return this; },
+        /* scrollTop 是「滚动容器」的状态。真 DOM 里把容器清空会让高度归零、
+         * scrollTop 被钳到 0 —— 这正是「点一下文件夹，树先弹回顶部」的元凶，
+         * 替身必须照样钳，否则测不出这个 bug。 */
+        scrollTop: 0,
+        empty() { this.children.length = 0; this.scrollTop = 0; return this; },
+        /* 布局替身：测试可以挂 global.__qf_rect(el) 来伪造几何，返回 {top,...}。
+         * 不挂时一律返回全 0 —— 插件里对 rect 的调用都会退化成「不用滚动」。 */
+        getBoundingClientRect() {
+            const hook = global.__qf_rect;
+            if (typeof hook === "function") {
+                const r = hook(this);
+                if (r) return r;
+            }
+            return { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 };
+        },
         addClass(...c) { c.forEach((x) => this._cls.add(x)); return this; },
         removeClass(...c) { c.forEach((x) => this._cls.delete(x)); return this; },
         toggleClass(c, on) { on ? this._cls.add(c) : this._cls.delete(c); return this; },

@@ -1200,11 +1200,12 @@ class FinderPanel {
         this.renderTree();
     }
 
-    /* 文件增删改后刷新：保留当前选中的节点 */
+    /* 文件增删改后刷新：当前行留在原位（新建/删除发生在别处时，别把视线甩走） */
     refresh() {
         const prev = this.rows[this.active] ? this.rows[this.active].node : null;
-        this.render();
-        if (prev) this.revealNode(prev);
+        const anchor = this.captureAnchor(prev);
+        this.syncPresets();
+        this.renderTree({ anchor });
     }
 
     onInput() {
@@ -1257,12 +1258,12 @@ class FinderPanel {
 
     expandAll(open) {
         const keep = this.rows[this.active] ? this.rows[this.active].node : null;
+        const anchor = this.captureAnchor(keep);
         if (this.filter) {
             /* 筛选态：只处理「命中的目录」，别把整棵树的展开状态一起改了。
              * 筛选默认全折叠，所以这里只有「全部展开」有意义。 */
             this.filter.open = open ? new Set(this.filter.counts.keys()) : new Set();
-            this.renderTree();
-            if (keep) this.revealNode(keep);
+            this.renderTree({ anchor });
             return;
         }
         const tree = this.index.tree();
@@ -1280,12 +1281,14 @@ class FinderPanel {
             walk(tree);
         }
         this.saveExpanded();
-        this.renderTree();
-        if (keep) this.revealNode(keep);
+        this.renderTree({ anchor });
     }
 
-    renderTree() {
+    /* opts.anchor = { node, top }：重建后把这一行还原到它在可视区里的原位置，
+     * 用来做「展开/折叠后视线不动」（见 captureAnchor / restoreAnchor）。 */
+    renderTree(opts) {
         if (!this.body || this.destroyed) return;
+        const anchor = (opts && opts.anchor) || null;
         const q = String((this.input && this.input.value) || "").trim();
         this.mode = q ? "filter" : "tree";
         const tree = this.index.tree();
@@ -1316,9 +1319,16 @@ class FinderPanel {
             });
             return;
         }
+        /* 有锚点：把这行重新设为当前行，并且**不滚**，滚回原位由 restoreAnchor 负责 */
+        let anchored = false;
+        if (anchor) {
+            const i = this.rows.findIndex((r) => r.node === anchor.node);
+            if (i >= 0) { this.active = i; anchored = true; }
+        }
         if (this.active >= this.rows.length) this.active = this.rows.length - 1;
         if (this.active < 0) this.active = 0;
-        this.paint();
+        this.paint(!anchored);
+        if (anchored) this.restoreAnchor(anchor);
     }
 
     /* ---------- 筛选：在树上剪枝，而不是把结果摊平成列表 ----------
@@ -1633,28 +1643,63 @@ class FinderPanel {
     }
 
     toggleFolder(node) {
+        /* 先量一下这一行现在在屏幕上的位置，重建完再放回同一处。
+         * 不记锚点的话，用户点哪个子目录，那个目录就会自己跑到顶部或底部。 */
+        const anchor = this.captureAnchor(node);
         if (this.filter) {
             /* 筛选态：折叠状态只活在这次筛选里，不写进 expandedDirs，
              * 免得筛一次就改掉用户平时的树形展开习惯。 */
             if (this.isOpen(node)) this.filter.open.delete(node.relPath);
             else this.filter.open.add(node.relPath);
-            this.renderTree();
-            this.revealNode(node);
+            this.renderTree({ anchor });
             return;
         }
         this.setExpanded(node.relPath, !this.isExpanded(node.relPath));
-        this.renderTree();
-        this.revealNode(node);
+        this.renderTree({ anchor });
     }
 
     /* ---------- 交互 ---------- */
 
-    paint() {
+    /* scroll=false：只刷高亮，不动滚动。展开/折叠时用得到 —— 那种场合
+     * 「保持眼睛看到的位置」比「把选中行拉进视野」重要得多。 */
+    paint(scroll) {
         for (let i = 0; i < this.rows.length; i++) {
             this.rows[i].el.toggleClass("is-active", i === this.active);
         }
+        if (scroll === false) return;
         const el = this.rows[this.active] && this.rows[this.active].el;
         if (el && el.scrollIntoView) el.scrollIntoView({ block: "nearest" });
+    }
+
+    /* ---------- 滚动锚点 ----------
+     * 每次展开/折叠都是整棵树重建（body.empty() + 重新 createDiv）。空的瞬间
+     * 滚动容器高度归零，浏览器会把 scrollTop 钳到 0 —— 于是点一下子目录，
+     * 树先弹回顶部；紧接着 revealNode 又对新行做 scrollIntoView('nearest')，
+     * 对靠下的行就是「贴着底边露出来」。两个动作叠在一起，用户看到的就是
+     * 「我点的文件夹自己跳到最上面/最下面去了」。
+     * 正确做法：重建前记下被点那行相对可视区顶部的位置，重建后按同一位置还原
+     * scrollTop。这样目录行原地不动，子项就在它下面长出来 —— 真正的「跟手」。 */
+    captureAnchor(node) {
+        const body = this.body;
+        if (!body || !node) return null;
+        if (typeof body.getBoundingClientRect !== "function") return null;
+        for (const r of this.rows) {
+            if (!r || r.node !== node || !r.el) continue;
+            if (typeof r.el.getBoundingClientRect !== "function") return null;
+            const top = r.el.getBoundingClientRect().top - body.getBoundingClientRect().top;
+            return { node, top };
+        }
+        return null;
+    }
+
+    restoreAnchor(anchor) {
+        const body = this.body;
+        const row = this.rows[this.active];
+        if (!anchor || !body || !row || !row.el) return;
+        if (typeof row.el.getBoundingClientRect !== "function") return;
+        const now = row.el.getBoundingClientRect().top - body.getBoundingClientRect().top;
+        const delta = now - anchor.top;
+        if (Math.abs(delta) >= 0.5) body.scrollTop = (body.scrollTop || 0) + delta;
     }
 
     revealNode(node) {
