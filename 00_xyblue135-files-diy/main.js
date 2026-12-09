@@ -43,9 +43,10 @@ const DEFAULT_SETTINGS = {
     showStatusDot: true,
     showMetaFlags: true,        // 行尾时效文字（私密不再画方块，改整行 30% 透明度）
     showFreshAll: true,         // true = 每行都显示可用/部分可用/不可用；false = 只显示需要处理的
-    /* 第二行补充信息 —— 默认全关：左侧栏不拉宽时一行放不下，开了要给面板留地方 */
-    showAiTitle: false,         // AI_title（和笔记名不一样时才显示）
-    showAiTags: false,          // AI_tags（最多 3 个）
+    /* 第二行补充信息 —— 默认全关：左侧栏不拉宽时一行放不下，开了要给面板留地方。
+     * 三项都只出现在第二行（2026-12-09 起，哪怕只剩一个日期也不再挤回第一行）。 */
+    showAiTitle: false,         // AI_title：全部候选标题（《A》《B》），与笔记名重复的那个跳过
+    showAiTags: false,          // AI_tags（最多 2 个）
     showUpdated: false,         // updated 时间戳
     staleDays: 90,              // 筛「未完成」时，超过这么多天没更新算搁置（原待完成工作台的阈值）
     expandedDirs: null,         // null = 未初始化，按 defaultExpandDepth 展开
@@ -1577,8 +1578,11 @@ class FinderPanel {
         const s = this.settings;
         const out = [];
         if (s.showAiTitle) {
-            const t = String(item.title || "").trim();
-            if (t && t !== item.name) out.push({ cls: "qf-d-title", text: t });
+            /* AI_title 是「《A》《B》《C》」拆出来的候选标题列表，**全部**上第二行
+             * （以前只放 titles[0]，等于把 AI 起的另外几个名字藏起来了）。
+             * 只剔掉和笔记名完全一样的那个 —— 第一行已经写着它，再重复一遍纯属浪费高度。 */
+            const all = (item.titles || []).filter((t) => t && t !== item.name);
+            if (all.length) out.push({ cls: "qf-d-title", text: all.join(" · ") });
         }
         if (s.showAiTags && item.tags.length) {
             /* 只放 2 个：第 3 个标签会再吃掉 50px，标题就只剩十几个字了。
@@ -1596,12 +1600,9 @@ class FinderPanel {
     detailLine(parent, item, indentPx) {
         const parts = this.detailParts(item);
         if (!parts.length) return null;
-        /* 只开了「更新时间」时，一个日期不值得单独占一行，直接挂在第一行末尾 */
-        if (parts.length === 1 && parts[0].cls === "qf-d-time") {
-            const el = parent.createSpan({ cls: "qf-inline-time", text: parts[0].text });
-            el.title = "updated: " + parts[0].text;
-            return el;
-        }
+        /* 这三样一律在第二行，哪怕只剩一个日期也一样 ——
+         * 以前「只开启更新时间」会把日期塞到第一行末尾，结果元数据越残缺越像第一行挂着杂字，
+         * 版面在「单行 / 两行」之间来回跳。现在只要有内容就是两行，行高稳定。 */
         parent.addClass("has-detail");
         const box = parent.createDiv({ cls: "qf-detail", title: parts.map((p) => p.text).join("  ·  ") });
         if (indentPx) box.style.paddingLeft = indentPx + "px";
@@ -2209,13 +2210,15 @@ class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
 
         containerEl.createEl("h4", { text: "第二行补充信息" });
         containerEl.createEl("p", { cls: "setting-item-description" }).setText(
-            "勾选后笔记行变成两行：第一行名字 + 时效，第二行放这些内容，不点进去也能知道这篇在讲什么。" +
+            "勾选后笔记行变成两行：第一行只有名字 + 时效，第二行放这些内容，不点进去也能知道这篇在讲什么。" +
+            "这三项**只会在第二行**，哪怕只开了一项、元数据不全，也不会挤回第一行。" +
             "第二行会占宽度，建议把左侧面板拉宽一些（拖分隔条）。三个都关时回到默认的单行：状态灯 + 私密透明度 + 时效三档。"
         );
 
         new obsidian_1.Setting(containerEl)
             .setName("显示 AI_title")
-            .setDesc("frontmatter 里的 AI_title（与笔记名重复时不显示，省一行字）。")
+            .setDesc("frontmatter 里的 AI_title。《A》《B》《C》这种多标题写法会把**每个都列出来**（用 · 分隔）；" +
+                "和笔记名完全一样的那个自动跳过，不占地方。")
             .addToggle((t) => t
                 .setValue(!!this.plugin.settings.showAiTitle)
                 .onChange(async (v) => {
@@ -2226,7 +2229,7 @@ class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
 
         new obsidian_1.Setting(containerEl)
             .setName("显示 AI_tags")
-            .setDesc("frontmatter 里的 AI_tags，最多显示 3 个（写成 #标签）。")
+            .setDesc("frontmatter 里的 AI_tags，最多显示 2 个（写成 #标签）；完整列表在悬停提示里。")
             .addToggle((t) => t
                 .setValue(!!this.plugin.settings.showAiTags)
                 .onChange(async (v) => {
@@ -2237,7 +2240,8 @@ class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
 
         new obsidian_1.Setting(containerEl)
             .setName("显示更新时间")
-            .setDesc("frontmatter 里的 updated（17 位时间戳，显示成 2026-12-08；没有就用文件修改时间）。")
+            .setDesc("frontmatter 里的 updated（17 位时间戳，显示成 2026-12-08；没有就用文件修改时间）。" +
+                "和其他两项一样只在第二行出现。")
             .addToggle((t) => t
                 .setValue(!!this.plugin.settings.showUpdated)
                 .onChange(async (v) => {

@@ -473,6 +473,8 @@
 
 .qf-panel .qf-detail {
     display: flex;
+    /* 标题太长时标签/日期会让到下一行，而不是把标题挤成省略号 */
+    flex-wrap: wrap;
     align-items: center;
     gap: 6px;
     flex: 0 0 auto;
@@ -492,9 +494,22 @@
     text-overflow: ellipsis;
 }
 
+/* 标题独占一整行：AI_title 常常是《A》《B》《C》三个候选标题，752 篇里合并长度
+ * 中位 57 字、90 分位 84 字。跟标签/日期挤在同一行时只剩一半宽度，两行就装不下。
+ * 独占整行后（400px 面板约 37 字/行）：
+ *   2 行 = 74 字，覆盖到 90% 分位；300px 面板约 19 字/行，2 行 = 38 字。
+ * 所以**最多两行**：行高统一、树能扫；再长的（以及窄面板下的）用省略号兜底，
+ * 悬停提示里每个标题单独一行，永远看得到全的。
+ * 不设上限的话，300px 下一篇文章能占 4~5 行，树直接没法看了。 */
 .qf-panel .qf-detail .qf-d-title {
-    flex: 0 1 auto;
+    flex: 1 1 100%;
     min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
 }
 
 .qf-panel .qf-detail .qf-d-tag {
@@ -505,14 +520,8 @@
     font-variant-numeric: tabular-nums;
 }
 
-/* 只开「更新时间」时的行内日期（不单独占一行） */
-.qf-panel .qf-inline-time {
-    flex: 0 0 auto;
-    margin-left: 6px;
-    font-size: 10px;
-    color: var(--text-faint);
-    font-variant-numeric: tabular-nums;
-}
+/* 2026-12-09 起没有「行内日期」了：AI_title / AI_tags / updated 一律走第二行，
+ * 哪怕只剩一个日期也不许回第一行（否则元数据越残缺版面越跳）。 */
 
 /* 第二行和第一行的名字左对齐：偏移量 = 竖线栏宽度 + 状态灯，由 JS 写内联 padding。
  * 以前写死 13px，层级一深就错位（竖线栏已经把名字推右了）。 */

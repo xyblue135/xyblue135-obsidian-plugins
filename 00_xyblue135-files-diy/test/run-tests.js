@@ -836,9 +836,24 @@ function textOf(el) {
             !!multi && index.search(multi.titles[1]).some((r) => r.item.path === multi.path),
             multi ? "别名：" + multi.titles[1] : "-");
         const detTitleEl = detEl && detEl.children.find((c) => c.hasClass("qf-d-title"));
-        ok("第二行的标题只有主标题（不含别名串）",
-            !!detTitleEl && detTitleEl.textContent === sample.node.item.title,
-            detTitleEl ? detTitleEl.textContent : "无");
+        const wantTitle = sample.node.item.titles.filter((t) => t && t !== sample.node.item.name).join(" · ");
+        ok("第二行的标题 = 全部候选标题（去掉与笔记名重复的）",
+            !!detTitleEl && detTitleEl.textContent === wantTitle,
+            detTitleEl ? detTitleEl.textContent.slice(0, 60) : "无");
+
+        /* 多标题样本：以前只放 titles[0]，等于把 AI 起的另外几个名字藏起来 */
+        const multiRow = noteRows.find((r) => {
+            const it = r.node.item;
+            return it.titles.filter((t) => t && t !== it.name).length > 1;
+        });
+        const mDet = multiRow && multiRow.el.children.find((c) => c.hasClass("qf-detail"));
+        const mTitleEl = mDet && mDet.children.find((c) => c.hasClass("qf-d-title"));
+        const mWant = multiRow
+            ? multiRow.node.item.titles.filter((t) => t && t !== multiRow.node.item.name).join(" · ")
+            : "";
+        ok("多标题的笔记把《A》《B》全都写进第二行（不是只有主标题）",
+            !!mTitleEl && mWant.length > 0 && mTitleEl.textContent === mWant,
+            mTitleEl ? mTitleEl.textContent.slice(0, 80) : "无多标题样本");
 
         // 筛选态下行同样吃这三个开关（筛选不是另一套渲染，只是树被剪了枝）
         panel.input.value = "@undone";
@@ -856,15 +871,23 @@ function textOf(el) {
         panel.input.value = "";
         panel.render();
 
-        // 只开「更新时间」：日期挂在第一行末尾，不单独占一行
+        // 只开「更新时间」：日期也必须待在第二行（以前会缩回第一行末尾）
         plugin.settings.showAiTitle = false;
         plugin.settings.showAiTags = false;
         plugin.settings.showUpdated = true;
         panel.expandAll(true);
-        ok("只开更新时间时日期不单独占一行",
-            panel.rows.filter((r) => r.kind === "note" && r.el.children.some((c) => c.hasClass("qf-detail"))).length === 0 &&
-            panel.rows.filter((r) => r.kind === "note" && r.el.children.some((c) => c.hasClass("qf-inline-time"))).length > 0,
-            "行内 qf-inline-time");
+        const onlyTimeDetail = panel.rows.filter((r) => r.kind === "note" &&
+            r.el.children.some((c) => c.hasClass("qf-detail")));
+        const inlineLeft = panel.rows.filter((r) => r.kind === "note" &&
+            r.el.children.some((c) => c.hasClass("qf-inline-time")));
+        ok("只开更新时间时日期仍然在第二行（不再回第一行）",
+            onlyTimeDetail.length > 0 && inlineLeft.length === 0,
+            onlyTimeDetail.length + " 行有第二行 / 行内日期残留 " + inlineLeft.length + " 行");
+        const tBox = onlyTimeDetail.length &&
+            onlyTimeDetail[0].el.children.find((c) => c.hasClass("qf-detail"));
+        ok("这一行的第二行只有一个日期，没有别的杂字",
+            !!tBox && tBox.children.length === 1 && tBox.children[0].hasClass("qf-d-time"),
+            tBox ? tBox.children.map((c) => c.textContent).join("|") : "无");
 
         plugin.settings.showAiTitle = false;
         plugin.settings.showAiTags = false;
