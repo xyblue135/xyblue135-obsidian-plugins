@@ -731,3 +731,82 @@
     gap: 8px;
     margin-top: 14px;
 }
+
+/* ---------------- 「让 AI 建议目录」弹窗 ----------------
+ * 插件不联网：左边是把「目录结构 + 提示词」拼好的可复制文本，
+ * 右下角是「把 AI 的回答粘回来」的解析区。深浅主题都用 Obsidian 变量，不写死颜色。 */
+.qf-ai-modal {
+    width: min(720px, 92vw);
+}
+
+.qf-ai .qf-ai-opt {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 8px 0 6px;
+    font-size: 0.85em;
+    color: var(--text-muted);
+}
+
+.qf-ai .qf-ai-opt input[type="checkbox"] {
+    margin: 0;
+}
+
+.qf-ai .qf-ai-stat {
+    margin-bottom: 4px;
+    font-size: 0.78em;
+    color: var(--text-faint);
+    font-variant-numeric: tabular-nums;
+}
+
+.qf-ai .qf-ai-text {
+    display: block;
+    width: 100%;
+    height: min(40vh, 340px);
+    box-sizing: border-box;
+    padding: 8px 10px;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 6px;
+    background: var(--background-secondary);
+    color: var(--text-normal);
+    font-family: var(--font-monospace);
+    font-size: 11.5px;
+    line-height: 1.5;
+    resize: vertical;
+    overflow: auto;
+}
+
+.qf-ai .qf-ai-answer {
+    display: block;
+    width: 100%;
+    height: 72px;
+    box-sizing: border-box;
+    padding: 6px 8px;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 6px;
+    background: var(--background-primary);
+    color: var(--text-normal);
+    font-family: var(--font-monospace);
+    font-size: 12px;
+    line-height: 1.5;
+    resize: vertical;
+}
+
+.qf-ai .qf-ai-result {
+    min-height: 1.5em;
+    margin-top: 6px;
+    font-size: 0.85em;
+    color: var(--text-muted);
+    word-break: break-all;
+}
+
+.qf-ai .qf-ai-result.is-ok { color: var(--text-success, #2e7d32); }
+.qf-ai .qf-ai-result.is-new { color: var(--text-warning, #b8860b); }
+
+.qf-ai .qf-ai-btns {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 10px;
+}

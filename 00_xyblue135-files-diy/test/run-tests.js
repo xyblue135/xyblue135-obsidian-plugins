@@ -1139,8 +1139,9 @@ function textOf(el) {
             const item = noteRow.node.item;
             noteRow.el.dispatch("contextmenu", { preventDefault() { } });
             const nTitles = ((harness.Menu.last || {}).items || []).map((i) => i._title || "");
-            ok("笔记行右键只有两项：新建笔记 / 删除笔记",
-                nTitles.length === 2 && nTitles[0] === "新建笔记" && nTitles[1] === "删除笔记",
+            ok("笔记行右键三项：新建笔记 / 让 AI 建议目录 / 删除笔记",
+                nTitles.length === 3 && nTitles[0] === "新建笔记" &&
+                /AI/.test(nTitles[1]) && nTitles[2] === "删除笔记",
                 nTitles.join(" | "));
             ok("笔记行右键里没有「在新标签页打开 / 生成元数据 / 复制路径」",
                 !nTitles.some((t) => /标签页|元数据|复制|展开/.test(t)), nTitles.join(" | "));
@@ -1183,8 +1184,9 @@ function textOf(el) {
             const fRow = panel.rows.find((r) => r.kind === "folder");
             fRow.el.dispatch("contextmenu", { preventDefault() { } });
             const fTitles = ((harness.Menu.last || {}).items || []).map((i) => i._title || "");
-            ok("目录行右键只有两项：新建笔记 / 删除目录",
-                fTitles.length === 2 && fTitles[0] === "新建笔记" && fTitles[1] === "删除目录",
+            ok("目录行右键三项：新建笔记 / 让 AI 建议目录 / 删除目录",
+                fTitles.length === 3 && fTitles[0] === "新建笔记" &&
+                /AI/.test(fTitles[1]) && fTitles[2] === "删除目录",
                 fTitles.join(" | "));
             ok("目录行右键不含「展开 / 折叠」「复制路径」",
                 !fTitles.some((t) => /展开|复制/.test(t)), fTitles.join(" | "));
@@ -1291,6 +1293,105 @@ function textOf(el) {
             vault.modify = bakModify;
             delete vault.modify;
         }
+    }
+
+    /* ---- 13. 让 AI 建议目录：结构文本 + 提示词 + 路径解析（3.1.0，纯离线） ---- */
+    console.log("\n=== 13. 让 AI 建议目录 ===");
+    {
+        const built = FilesDiyPlugin.buildDirPrompt(index, { withNotes: true });
+        ok("结构文本里写明白名单根目录", built.text.indexOf("根目录：" + ROOT) >= 0);
+        ok("结尾给出可解析的「路径:」模板行",
+            built.text.indexOf("路径: " + ROOT + "/分类/子目录") >= 0);
+        ok("提示词要求「只输出两行」", /只输出下面两行/.test(built.text));
+        ok("目录数 > 100（真实库）", built.folders > 100, built.folders + " 个目录");
+        ok("默认带已有文章名", built.notes > 700 && /\n\s+- /.test(built.text), built.notes + " 篇");
+        ok("结构里能读到真实分类名", built.text.indexOf("0_代码/") >= 0);
+
+        const lean = FilesDiyPlugin.buildDirPrompt(index, { withNotes: false });
+        ok("关掉文章名后文本明显变短，但目录一个不少",
+            lean.chars < built.chars * 0.7 && lean.folders === built.folders,
+            lean.chars + " 字 vs " + built.chars + " 字");
+        ok("关掉文章名后不再有「- 标题」行", !/\n\s+- /.test(lean.tree));
+
+        const P = FilesDiyPlugin.parseSuggestedDir;
+        const a = P("路径: " + ROOT + "/0_代码/代码_c_c++/基础知识\n理由: 同类文章都在这里", [ROOT]);
+        ok("解析「路径: 完整路径」", a.path === ROOT + "/0_代码/代码_c_c++/基础知识", a.path);
+        ok("同时给出相对白名单根的短路径", a.rel === "0_代码/代码_c_c++/基础知识", a.rel);
+        ok("解析相对路径 + 加粗标签", P("**路径**：0_代码/代码_c_c++/基础知识", [ROOT]).path ===
+            ROOT + "/0_代码/代码_c_c++/基础知识");
+        ok("剥掉列表符 / 反引号 / 结尾斜杠",
+            P("- 目录: `" + ROOT + "/0_代码/新目录/`", [ROOT]).path === ROOT + "/0_代码/新目录");
+        const d = P("路径: " + ROOT + "/0_代码/指针/文章名.md", [ROOT]);
+        ok("AI 给的是文件路径时取所在目录", d.path === ROOT + "/0_代码/指针" && d.isFile === true, d.path);
+        ok("只有理由没有路径时不乱猜", P("理由: 放 c++ 目录比较合适", [ROOT]).path === "");
+        ok("建议根目录本身视为无效", P("路径: " + ROOT, [ROOT]).path === "");
+        ok("没写「路径:」标签时也认裸路径行",
+            P("我觉得放这里\n" + ROOT + "/0_代码/新目录", [ROOT]).path === ROOT + "/0_代码/新目录");
+    }
+    {
+        const M = FilesDiyPlugin.AiSuggestModal;
+        const modal = new M(app, panel);
+        modal.open();
+        ok("弹窗预览 = 拼好的结构 + 提示词",
+            modal.textEl.value.length > 1000 && modal.textEl.value.indexOf("根目录：" + ROOT) >= 0,
+            modal.textEl.value.length + " 字");
+        ok("统计行报出目录数 / 篇数 / 字数",
+            /目录 \d+ 个 · 笔记 \d+ 篇 · 全文 [\d,]+ 字/.test(modal.statEl.textContent),
+            modal.statEl.textContent);
+        ok("还没粘回答时「新建」按钮禁用", modal.openBtn.disabled === true);
+
+        /* 复制：拦一份到内存里看内容 */
+        let copied = null;
+        const bakNav = global.navigator;
+        /* Node 22 的 navigator 是只读 getter，只能 defineProperty 覆盖 */
+        Object.defineProperty(global, "navigator", {
+            value: { clipboard: { writeText: (t) => { copied = t; return Promise.resolve(); } } },
+            configurable: true, writable: true,
+        });
+        modal.copyBtn.dispatch("click", { preventDefault() { } });
+        ok("「复制提示词 + 结构」复制的是完整文本",
+            !!copied && copied.indexOf("根目录：" + ROOT) >= 0 && copied.indexOf("路径: " + ROOT) >= 0);
+        copied = null;
+        modal.copyTreeBtn.dispatch("click", { preventDefault() { } });
+        ok("「只复制目录结构」不含提示词",
+            !!copied && copied.indexOf("0_代码/") >= 0 && copied.indexOf("【输出格式】") < 0);
+
+        /* 切开关：预览跟着变短，且记住了设置 */
+        const before = modal.textEl.value.length;
+        modal.notesCb.checked = false;
+        modal.notesCb.dispatch("change", {});
+        ok("关掉「带文章名」后预览变短", modal.textEl.value.length < before * 0.7,
+            modal.textEl.value.length + " vs " + before);
+        ok("开关写进设置（下次打开还是这个选择）", plugin.settings.aiPromptWithNotes === false);
+        plugin.settings.aiPromptWithNotes = true;
+
+        /* 粘回 AI 的回答：已存在目录 / 新目录 / 乱写 */
+        modal.answerEl.value = "路径: " + ROOT + "/0_代码/代码_c_c++/基础知识\n理由: 同类";
+        modal.answerEl.dispatch("input", {});
+        ok("识别到已存在目录", /已存在/.test(modal.resultEl.textContent) &&
+            modal.openBtn.disabled === false, modal.resultEl.textContent);
+
+        modal.answerEl.value = "路径: " + ROOT + "/0_代码/还没建过的新目录";
+        modal.answerEl.dispatch("input", {});
+        ok("识别到新目录并提示会自动创建",
+            /新目录，新建时会自动创建/.test(modal.resultEl.textContent), modal.resultEl.textContent);
+
+        modal.answerEl.value = "我觉得挺好的，放哪都行";
+        modal.answerEl.dispatch("input", {});
+        ok("没路径时按钮重新禁用", modal.openBtn.disabled === true && /还没识别到路径/.test(modal.resultEl.textContent));
+
+        /* 点「新建」→ 落到 AI 给的目录（和右键新建同一条 openNewBar 路径） */
+        modal.answerEl.value = "路径: " + ROOT + "/0_代码/代码_c_c++/基础知识\n理由: 同类";
+        modal.answerEl.dispatch("input", {});
+        panel.closeNewBar();
+        modal.openBtn.dispatch("click", { preventDefault() { } });
+        ok("点「新建」把目标目录交给新建条",
+            panel.newbarFolder === ROOT + "/0_代码/代码_c_c++/基础知识",
+            String(panel.newbarFolder));
+        ok("新建条已展开（不是只在弹窗里显示）", !panel.newbarEl.hasClass("is-hidden"));
+        panel.closeNewBar();
+
+        Object.defineProperty(global, "navigator", { value: bakNav, configurable: true, writable: true });
     }
 
     console.log("\n" + "=".repeat(48));
