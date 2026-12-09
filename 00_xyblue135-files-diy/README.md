@@ -170,7 +170,7 @@ AI_qa:
 
 展开 / 折叠用左键点目录行，复制路径用 `Alt+C`——不需要占右键的位置。
 
-**点目录行时，那一行钉在原地不动，子项就在它下面长出来。** 以前的实现是整棵树重建，清空的瞬间滚动容器高度归零、`scrollTop` 被浏览器钳到 0，紧接着又把该行 `scrollIntoView('nearest')`，于是点一个靠下的子目录，它会自己跳到列表顶部或底部。现在重建前先记下这一行相对可视区顶部的位置（`captureAnchor`），重建后按同一位置还原 `scrollTop`（`restoreAnchor`），并且锚点模式下不做 `scrollIntoView`。
+**点目录行时，那一行钉在原地不动，子项就在它下面长出来。** 以前的实现是整棵树重建，`renderTree()` 结尾还会 `paint()` 到 `active = 0`（等于先滚回顶部），紧接着 `toggleFolder` 再 `revealNode` 把被点的那行 `scrollIntoView('nearest')`（等于贴到底边）——两连击下来，点一个靠下的子目录，它就自己跑到列表最上面或最下面。现在重建前先记下这一行相对可视区顶部的位置（`captureAnchor`），重建后按同一位置还原 `scrollTop`（`restoreAnchor`），并且锚点模式下 `paint(false)`，两次 `scrollIntoView` 都不发了。
 
 ## 元数据格式校验
 
