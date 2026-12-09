@@ -762,7 +762,9 @@
 .qf-ai .qf-ai-text {
     display: block;
     width: 100%;
-    height: min(40vh, 340px);
+    /* 视口矮时必须缩：固定 340px + 下面的回填区，在 700px 高的窗口里会把
+     * 「在这个目录新建笔记」挤出模态，用户得滚动才点得到。 */
+    height: clamp(150px, 30vh, 320px);
     box-sizing: border-box;
     padding: 8px 10px;
     border: 1px solid var(--background-modifier-border);
@@ -779,7 +781,7 @@
 .qf-ai .qf-ai-answer {
     display: block;
     width: 100%;
-    height: 72px;
+    height: clamp(56px, 9vh, 84px);
     box-sizing: border-box;
     padding: 6px 8px;
     border: 1px solid var(--background-modifier-border);
