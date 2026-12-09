@@ -1303,6 +1303,10 @@ function textOf(el) {
         ok("结尾给出可解析的「路径:」模板行",
             built.text.indexOf("路径: " + ROOT + "/分类/子目录") >= 0);
         ok("提示词要求「只输出两行」", /只输出下面两行/.test(built.text));
+        ok("提示词要求目录名一字不差照抄（不许自己加空格）",
+            built.text.indexOf("一字不差") >= 0 && built.text.indexOf("不许补空格") >= 0);
+        ok("提示词要求路径里 `/` 两边不留空格", built.text.indexOf("`/` 两边不加空格") >= 0);
+        ok("提示词要求输出前逐级核对", built.text.indexOf("逐级核对") >= 0);
         ok("目录数 > 100（真实库）", built.folders > 100, built.folders + " 个目录");
         ok("默认带已有文章名", built.notes > 700 && /\n\s+- /.test(built.text), built.notes + " 篇");
         ok("结构里能读到真实分类名", built.text.indexOf("0_代码/") >= 0);
@@ -1335,8 +1339,8 @@ function textOf(el) {
         ok("弹窗预览 = 拼好的结构 + 提示词",
             modal.textEl.value.length > 1000 && modal.textEl.value.indexOf("根目录：" + ROOT) >= 0,
             modal.textEl.value.length + " 字");
-        ok("统计行报出目录数 / 篇数 / 字数",
-            /目录 \d+ 个 · 笔记 \d+ 篇 · 全文 [\d,]+ 字/.test(modal.statEl.textContent),
+        ok("统计行报出目录数 / 是否带文章名 / 字数",
+            /目录 \d+ 个 · (含 \d+ 篇文章名|不带文章名) · 全文 [\d,]+ 字/.test(modal.statEl.textContent),
             modal.statEl.textContent);
         ok("还没粘回答时「新建」按钮禁用", modal.openBtn.disabled === true);
 
@@ -1356,14 +1360,19 @@ function textOf(el) {
         ok("「只复制目录结构」不含提示词",
             !!copied && copied.indexOf("0_代码/") >= 0 && copied.indexOf("【输出格式】") < 0);
 
-        /* 切开关：预览跟着变短，且记住了设置 */
-        const before = modal.textEl.value.length;
+        /* 切开关：默认不带文章名（省 token），勾上才变长 */
+        ok("默认不复制已有文章名（省 token）",
+            plugin.settings.aiPromptWithNotes === false && modal.notesCb.checked === false,
+            String(plugin.settings.aiPromptWithNotes));
+        const leanLen = modal.textEl.value.length;
+        modal.notesCb.checked = true;
+        modal.notesCb.dispatch("change", {});
+        ok("勾上「带文章名」后预览明显变长", modal.textEl.value.length > leanLen * 2,
+            modal.textEl.value.length + " vs " + leanLen);
+        ok("开关写进设置（下次打开还是这个选择）", plugin.settings.aiPromptWithNotes === true);
         modal.notesCb.checked = false;
         modal.notesCb.dispatch("change", {});
-        ok("关掉「带文章名」后预览变短", modal.textEl.value.length < before * 0.7,
-            modal.textEl.value.length + " vs " + before);
-        ok("开关写进设置（下次打开还是这个选择）", plugin.settings.aiPromptWithNotes === false);
-        plugin.settings.aiPromptWithNotes = true;
+        plugin.settings.aiPromptWithNotes = false;
 
         /* 粘回 AI 的回答：已存在目录 / 新目录 / 乱写 */
         modal.answerEl.value = "路径: " + ROOT + "/0_代码/代码_c_c++/基础知识\n理由: 同类";
@@ -1380,16 +1389,104 @@ function textOf(el) {
         modal.answerEl.dispatch("input", {});
         ok("没路径时按钮重新禁用", modal.openBtn.disabled === true && /还没识别到路径/.test(modal.resultEl.textContent));
 
-        /* 点「新建」→ 落到 AI 给的目录（和右键新建同一条 openNewBar 路径） */
+        const P = FilesDiyPlugin.parseSuggestedDir;
+        /* AI 还会自己「按语义加空格」：库里是 01运维_0网络，它写成 01 运维_0 网络。
+         * 只 trim 是不够的 —— 会建出一个几乎同名的顶级目录。得对回库里的真名。 */
+        const R = FilesDiyPlugin.resolveDirAgainst;
+        const dirs = [ROOT + "/01运维_0网络", ROOT + "/01运维_0网络/网卡"];
+        const fx = R(ROOT + "/01 运维_0 网络/网卡知识", dirs);
+        ok("AI 自己加的空格被对回库里真名",
+            fx.path === ROOT + "/01运维_0网络/网卡知识", fx.path);
+        ok("纠正过的段被记下来，好在界面上说明",
+            fx.fixes.length === 1 && fx.fixes[0].from === "01 运维_0 网络" && fx.fixes[0].to === "01运维_0网络",
+            JSON.stringify(fx.fixes));
+        ok("大小写差异也能对回来",
+            R(ROOT + "/01运维_0NETWORK", [ROOT + "/01运维_0network"]).path === ROOT + "/01运维_0network");
+        ok("真没有的目录保持原样（不瞎猜）",
+            R(ROOT + "/09完全没这回事/子", dirs).path === ROOT + "/09完全没这回事/子");
+
+        /* 另外，斜杠两边也可能带空格：「网络 / 网卡知识」。
+         * 不逐段 trim 就会生成「网络 」「 网卡知识」这种目录名 ——
+         * Windows 不允许目录名以空格结尾，createFolder 抛错，
+         * 表现就是「点了新建笔记什么也没发生」。 */
+        const spaced = P("路径: " + ROOT + "/01 运维_0 网络 / 网卡知识", [ROOT]);
+        ok("斜杠两边的空格被清掉（不会建出带尾空格的目录）",
+            spaced.path === ROOT + "/01 运维_0 网络/网卡知识", spaced.path);
+        ok("显示用的短路径也同步收紧", spaced.rel === "01 运维_0 网络/网卡知识", spaced.rel);
+        ok("\\ 分隔符 + 前后空格一起处理",
+            P("路径: " + ROOT + " \\ 0_代码 \\ 指针 ", [ROOT]).path === ROOT + "/0_代码/指针",
+            P("路径: " + ROOT + " \\ 0_代码 \\ 指针 ", [ROOT]).path);
+
+        /* 点「新建」→ 直接在那个目录把笔记建出来（不再只是展开面板顶部的新建条） */
+        const writes2 = [];
+        const bakCreate = vault.create;
+        const bakMk = vault.createFolder;
+        vault.createFolder = async (p) => { writes2.push("dir:" + p); };
+        vault.create = async (p, data) => { writes2.push("file:" + p); return { path: p }; };
+
         modal.answerEl.value = "路径: " + ROOT + "/0_代码/代码_c_c++/基础知识\n理由: 同类";
         modal.answerEl.dispatch("input", {});
-        panel.closeNewBar();
-        modal.openBtn.dispatch("click", { preventDefault() { } });
-        ok("点「新建」把目标目录交给新建条",
-            panel.newbarFolder === ROOT + "/0_代码/代码_c_c++/基础知识",
-            String(panel.newbarFolder));
-        ok("新建条已展开（不是只在弹窗里显示）", !panel.newbarEl.hasClass("is-hidden"));
-        panel.closeNewBar();
+        modal.nameEl.value = "  ";
+        await modal.pick();
+        ok("没写笔记名时不落盘，只提示还差名字",
+            writes2.length === 0 && /还差一个笔记名/.test(modal.resultEl.textContent || ""),
+            modal.resultEl.textContent);
+
+        modal.nameEl.value = "AI 建议的目录";
+        await modal.pick();
+        ok("点「新建」直接建到 AI 给的目录里",
+            writes2.indexOf("file:" + ROOT + "/0_代码/代码_c_c++/基础知识/AI 建议的目录/AI 建议的目录.md") >= 0,
+            writes2.join(" | "));
+        ok("同时建好那篇的空 fu_jian 附件仓",
+            writes2.indexOf("dir:" + ROOT + "/0_代码/代码_c_c++/基础知识/AI 建议的目录/fu_jian") >= 0,
+            writes2.filter((w) => w.endsWith("/fu_jian")).join(" | "));
+
+        /* 附件：选一个 md，正文跟着复制走，也能直接当新笔记正文 */
+        modal.nameEl.value = "";
+        modal.setArticle({ name: "指针与数组.md", text: "# 指针与数组\n\n正文第一段。" });
+        ok("选了 md 后复制文本里带上正文",
+            modal.payload().indexOf("【我的文章】文件名：指针与数组.md") >= 0 &&
+            modal.payload().indexOf("正文第一段。") >= 0);
+        ok("复制按钮文案跟着变", modal.copyBtn.textContent === "复制提示词 + 结构 + 文章",
+            modal.copyBtn.textContent);
+        ok("笔记名默认取文件名（去掉 .md）", modal.nameEl.value === "指针与数组", modal.nameEl.value);
+
+        modal.nameEl.value = "指针与数组";
+        await modal.pick();
+        const written = writes2.filter((w) => w.startsWith("file:")).pop() || "";
+        ok("建出来的笔记落在 AI 给的目录，并带上附件正文",
+            written === "file:" + ROOT + "/0_代码/代码_c_c++/基础知识/指针与数组/指针与数组.md",
+            written);
+
+        modal.setArticle(null);
+        ok("清除附件后复制文本回到只有提示词 + 结构",
+            modal.payload().indexOf("【我的文章】") < 0 &&
+            modal.copyBtn.textContent === "复制提示词 + 结构");
+
+        /* 导入正文的 frontmatter 处理：已有元数据一行不动，只补缺的 14 键 */
+        const B = FilesDiyPlugin.buildImportedNote;
+        const plain = B("# 只有正文\n\ncontent", "名字", new Date(2026, 11, 10, 1, 0, 0), { unified: 0.55 });
+        ok("没有 frontmatter 的 md：补上完整 14 键",
+            FilesDiyPlugin.NOTE_TEMPLATE_KEYS.every((k) => plain.indexOf(k.split(":")[0] + ":") >= 0),
+            plain.slice(0, 80));
+        ok("导入的正文原样接在后面、没被截断", /content/.test(plain) && /# 只有正文/.test(plain));
+        const withFm = B("---\nAI_title: 《旧标题》\nstatus: done\n---\n\n老正文", "名字");
+        ok("已有 frontmatter 保持原样（不重排、不丢）",
+            withFm.indexOf("AI_title: 《旧标题》") > 0 && withFm.indexOf("status: done") > 0 && withFm.indexOf("老正文") > 0,
+            withFm.split("\n").slice(0, 6).join(" | "));
+        ok("已有的 status 不被模板里的 undone 覆盖", (withFm.match(/status:/g) || []).length === 1);
+        ok("token_count 按正文算（不是写死 0）", /token_count: [1-9]/.test(withFm),
+            (withFm.match(/token_count: \d+/) || ["无"])[0]);
+        ok("空的附件正文退回 14 键模板", B("   \n", "名字").indexOf("token_count: 0") > 0);
+
+        /* 文件名里的非法字符就地收紧，别等 createFolder 报错 */
+        ok("新目录名去掉 Windows 非法字符",
+            FilesDiyPlugin.cleanDirSeg('网络: <路由> "调试"') === "网络 路由 调试",
+            FilesDiyPlugin.cleanDirSeg('网络: <路由> "调试"'));
+        ok("目录名末尾的点和空格去掉", FilesDiyPlugin.cleanDirSeg("v1.  ") === "v1");
+
+        vault.create = bakCreate;
+        vault.createFolder = bakMk;
 
         Object.defineProperty(global, "navigator", { value: bakNav, configurable: true, writable: true });
     }

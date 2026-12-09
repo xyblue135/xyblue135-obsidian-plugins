@@ -49,8 +49,9 @@ const DEFAULT_SETTINGS = {
     showAiTags: false,          // AI_tags（最多 2 个）
     showUpdated: false,         // updated 时间戳
     /* 「让 AI 建议目录」弹窗里，结构文本要不要带已有文章名。
-     * 带上（默认）判断更准，770 篇左右约 25 KB；关掉只留目录，约 12 KB。 */
-    aiPromptWithNotes: true,
+     * 默认**关**：只给目录（约 4.4 KB）就够判断大类，题目量上千后带标题要 25 KB 以上，
+     * 纯浪费 token；需要更准的时候在弹窗里勾一下就行。 */
+    aiPromptWithNotes: false,
     staleDays: 90,              // 筛「未完成」时，超过这么多天没更新算搁置（原待完成工作台的阈值）
     expandedDirs: null,         // null = 未初始化，按 defaultExpandDepth 展开
 
@@ -323,6 +324,34 @@ function newNoteContent(name, now) {
     const s = stamp17(now);
     const lines = NOTE_TEMPLATE_KEYS.map((l) => l.replace("{{timestamp}}", s));
     return ["---"].concat(lines, ["---", "", "# " + sanitizeNoteName(name), ""]).join("\r\n");
+}
+
+/* 用现成的 md 建笔记（「让 AI 建议目录」里选了附件时走这条）。
+ * 规则：**已有的 frontmatter 一行不动**，只把缺的 14 键补在后面 ——
+ * 文章可能是别的 AI 生成、带着自己的元数据，重排会白白毁掉它们。
+ * token_count 按正文现算，不写死 0。 */
+function buildImportedNote(raw, name, now, tokenOpts) {
+    const src = String(raw == null ? "" : raw).replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+    const m = /^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)/.exec(src);
+    const head = m ? m[1] : "";
+    const body = (m ? src.slice(m[0].length) : src).replace(/^\n+/, "");
+    if (!String(body).trim()) return newNoteContent(name, now);
+    const have = new Set();
+    for (const line of head.split("\n")) {
+        const k = /^([A-Za-z_][A-Za-z0-9_-]*)[ \t]*:/.exec(line);
+        if (k) have.add(k[1]);
+    }
+    const s = stamp17(now);
+    const tokens = estimateTokens(analyzeBody(body), tokenOpts || { unified: 0.55 });
+    const add = [];
+    for (const tpl of NOTE_TEMPLATE_KEYS) {
+        const key = /^([A-Za-z_][A-Za-z0-9_-]*)/.exec(tpl)[1];
+        if (have.has(key)) continue;
+        if (key === "token_count") add.push("token_count: " + tokens);
+        else add.push(tpl.replace("{{timestamp}}", s));
+    }
+    const merged = [head, add.join("\n")].filter((x) => String(x).trim()).join("\n");
+    return ["---", merged, "---", "", body.replace(/\n+$/, ""), ""].join("\n").replace(/\n/g, "\r\n");
 }
 
 /* 元数据缺项（原 undone-workbench 的「完成清单」核心）：只查四件最影响检索的事 */
@@ -978,11 +1007,15 @@ function buildDirPrompt(index, opts) {
         "所以请给我**目录**，不要给文件路径。",
         "",
         "【规则】",
-        "1. 只能从下面已存在的目录里选。确实没有合适的，才允许新建（最多新建 1 层，命名风格要和同级目录一致）。",
-        "2. 选最具体的那个目录，不要图省事塞进大类。判断依据：目录里已有文章的题材、目录名本身的意思。",
-        "3. 不要建议放进根目录；也不要建议放进「里面只有一篇文章」的目录。",
-        "4. 拿不准时选上一级更稳妥的目录，并在理由里说明。",
-        "5. 输出格式里的「分类/子目录」只是示意，不要原样抄；路径不要加引号，也不要带 .md。",
+        "1. 目录名必须**一字不差**照抄结构里的写法：下划线、大小写、中文与数字的紧挨关系，一个字符都不要增删。" +
+        "结构里写的是 `01运维_0网络/ (127 篇)`，就只能写 `01运维_0网络`，绝对不许补空格写成 `01 运维_0 网络`。" +
+        "这一点最容易错，请逐字符核对。",
+        "2. 路径只用 `/` 连接，`/` 两边不加空格；不加引号、不加反引号、不带 .md、不要行尾注释。",
+        "3. 只能从下面已存在的目录里选。确实没有合适的，才允许新建，且最多新建 1 层，命名风格必须和同级目录一致。",
+        "4. 选最具体的那个目录，不要图省事塞进大类。判断依据：目录里已有文章的题材、目录名本身的意思。",
+        "5. 不要建议放进根目录；也不要建议放进「里面只有一篇文章」的目录。",
+        "6. 拿不准时选上一级更稳妥的目录，并在理由里说明。",
+        "7. 输出格式里的 `<分类>/<子目录>` 只是占位示意，不要原样抄。",
         "",
         "【目录结构】",
         "缩进 2 个空格 = 下一级；`名字/ (N 篇)` 是分类目录，N 是该目录下的文章总数；`- 标题` 是该目录里已有的文章。",
@@ -994,6 +1027,9 @@ function buildDirPrompt(index, opts) {
         "",
         "路径: " + tmpl,
         "理由: 一句话说明（20 字以内）",
+        "",
+        "写完路径后，请在心里逐级核对一次：每一级都必须在上面结构里出现过（新建的那一层除外），" +
+        "并且字符完全一致。核对不通过就重新选，不要把核对过程输出出来。",
     ];
     const text = parts.join("\n");
     return { text, chars: text.length, tree: t.text, folders: t.folders, notes: t.notes, root: t.root };
@@ -1040,6 +1076,10 @@ function parseSuggestedDir(text, roots) {
     }
     if (!picked) return { path: "", rel: "", isFile: false, raw: "" };
     let p = picked.replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/{2,}/g, "/");
+    /* 逐段 trim：AI 很爱写「网络 / 网卡知识」，斜杠两边带空格。
+     * 不修的话目录名会变成「网络 」「 网卡知识」—— Windows 根本不允许目录名以空格结尾，
+     * createFolder 直接抛错，表现就是「点了新建笔记什么也没发生」。 */
+    p = p.split("/").map((seg) => seg.trim()).filter(Boolean).join("/");
     /* AI 有时会把要写的文件路径给出来（…/文章名.md），这种取它所在目录 */
     let isFile = false;
     if (/\.md$/i.test(p)) {
@@ -1053,6 +1093,62 @@ function parseSuggestedDir(text, roots) {
     return { path: p, rel, isFile, raw: picked };
 }
 
+/* 把 AI 写的目录「对回库里真有的写法」。
+ * 模型特别爱按语义往里加空格：库里是 `01运维_0网络`，它写成 `01 运维_0 网络` ——
+ * 一字不差地建下去就多出一个几乎同名的顶级目录，等于把库分成两半。
+ * 比较时忽略空白与大小写，逐级匹配；命中的层级换成库里真实的段名，
+ * 没命中的（真要新建的那层）保持原样。 */
+function normSeg(s) {
+    return String(s == null ? "" : s).replace(/\s+/g, "").toLowerCase();
+}
+
+/* 真要新建的那一层也得能落地：Windows 不允许 <>:"|?* 和控制字符，
+ * 也不允许目录名以空格或点结尾（`网络 `、`v1.`）。这些就地换成空格再收紧。 */
+function cleanDirSeg(s) {
+    return String(s == null ? "" : s)
+        .replace(/[<>:"|?*\u0000-\u001f]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .replace(/[. ]+$/, "")
+        .slice(0, 60);
+}
+
+function resolveDirAgainst(path, allDirs) {
+    const segs = String(path || "").split("/").map((s) => s.trim()).filter(Boolean);
+    if (!segs.length) return { path: "", fixes: [] };
+    /* normParent -> Map(normChild -> 真实 child) */
+    const kids = new Map();
+    for (const d of allDirs || []) {
+        let pre = "";
+        for (const p of String(d || "").split("/").map((s) => s.trim()).filter(Boolean)) {
+            const key = normSeg(pre);
+            let m = kids.get(key);
+            if (!m) { m = new Map(); kids.set(key, m); }
+            if (!m.has(normSeg(p))) m.set(normSeg(p), p);
+            pre = pre ? pre + "/" + p : p;
+        }
+    }
+    const out = [];
+    const fixes = [];
+    let cur = "";
+    for (const s of segs) {
+        const m = kids.get(normSeg(cur));
+        const hit = m ? m.get(normSeg(s)) : null;
+        let real = hit || s;
+        if (hit) {
+            if (hit !== s) fixes.push({ from: s, to: hit, kind: "name" });
+        } else {
+            /* 新的一层：先过一遍文件系统能接受的字符 */
+            const safe = cleanDirSeg(real);
+            if (safe !== real) fixes.push({ from: real, to: safe, kind: "chars" });
+            real = safe;
+        }
+        if (!real) continue;
+        out.push(real);
+        cur = cur ? cur + "/" + real : real;
+    }
+    return { path: out.join("/"), fixes };
+}
 /* ---------------- 面板主体（左侧栏视图 / 弹窗 共用） ----------------
  * 左侧栏版：常驻的干净目录树（无 fu_jian、无附件），顶部一个搜索框。
  * 弹窗版：宽面板，搜索优先（结果带目录/标签等更多信息）。
@@ -1238,13 +1334,46 @@ class FinderPanel {
 
     async ensureFolder(path) {
         const vault = this.app.vault;
-        const parts = String(path || "").split("/").filter(Boolean);
+        const parts = String(path || "").split("/").map((s) => s.trim()).filter(Boolean);
         let cur = "";
         for (const p of parts) {
             cur = cur ? cur + "/" + p : p;
             if (vault.getAbstractFileByPath(cur)) continue;
-            try { await vault.createFolder(cur); } catch (e) { /* 并发下可能已被建好 */ }
+            try {
+                await vault.createFolder(cur);
+            } catch (e) {
+                /* 并发下可能已经被建好了；只有「确实还不在」才算失败 ——
+                 * 以前这里无条件吞异常，目录名非法时会在后面 vault.create 处
+                 * 报一句看不懂的「File already exists / 找不到父目录」。 */
+                if (!vault.getAbstractFileByPath(cur)) {
+                    throw new Error("建不了目录「" + cur + "」：" + (e && e.message ? e.message : e));
+                }
+            }
         }
+    }
+
+    /* 真正落盘：目录不存在就逐层建，然后写正文 + 空的 fu_jian/。
+     * content 省略时用 14 键模板（右键新建）；给了就用它（导入现成 md）。 */
+    async createNoteAt(folder, rawName, content) {
+        const name = sanitizeNoteName(rawName);
+        if (!name) throw new Error("笔记名是空的");
+        const vault = this.app.vault;
+        const base = String(folder || "").split("/").map((s) => s.trim()).filter(Boolean).join("/");
+        let path = newNotePath(base, name);
+        let i = 2;
+        while (vault.getAbstractFileByPath(path)) path = newNotePath(base, name + " " + i++);
+        const dir = path.slice(0, path.lastIndexOf("/"));
+        if (dir) await this.ensureFolder(dir);
+        /* 每篇自带附件仓：同名目录下建一个空的 fu_jian/。
+         * 配合 Obsidian 原生附件目录 ./fu_jian，粘贴时就地落位，不依赖任何附件插件；
+         * 粘贴图片/附件时目录已经是现成的。 */
+        await this.ensureFolder(dir ? dir + "/fu_jian" : "fu_jian");
+        const file = await vault.create(path, content || newNoteContent(name, new Date()));
+        this.index.markDirty();
+        this.render();
+        new obsidian_1.Notice("已创建 " + path);
+        try { if (file) this.app.workspace.getLeaf("tab").openFile(file); } catch (e) { }
+        return path;
     }
 
     /* 创建：路径 = 分类/笔记名/笔记名.md，内容只写 5 个工作流键（AI_* 交给 metadata-ai）。
@@ -1254,23 +1383,9 @@ class FinderPanel {
         if (!name) { new obsidian_1.Notice("先写个笔记名"); return; }
         /* 优先用打开新建条时记下的目录（右键点的那个），没有再按当前选中推断 */
         const folder = this.newbarFolder == null ? this.newNoteFolder() : this.newbarFolder;
-        const vault = this.app.vault;
-        let path = newNotePath(folder, name);
-        let i = 2;
-        while (vault.getAbstractFileByPath(path)) path = newNotePath(folder, name + " " + i++);
         try {
-            const dir = path.slice(0, path.lastIndexOf("/"));
-            if (dir) await this.ensureFolder(dir);
-            /* 每篇自带附件仓：同名目录下建一个空的 fu_jian/。
-             * 配合 Obsidian 原生附件目录 ./fu_jian，粘贴时就地落位，不依赖任何附件插件；
-             * 粘贴图片/附件时目录已经是现成的。 */
-            await this.ensureFolder(dir ? dir + "/fu_jian" : "fu_jian");
-            const file = await vault.create(path, newNoteContent(name, new Date()));
+            await this.createNoteAt(folder, name);
             this.closeNewBar();
-            this.index.markDirty();
-            this.render();
-            new obsidian_1.Notice("已创建 " + path);
-            try { if (file) this.app.workspace.getLeaf("tab").openFile(file); } catch (e) { }
         } catch (e) {
             new obsidian_1.Notice("创建失败：" + (e && e.message ? e.message : e));
         }
@@ -2024,13 +2139,14 @@ class AiSuggestModal extends obsidian_1.Modal {
     constructor(app, panel) {
         super(app);
         this.panel = panel;
-        this.withNotes = panel.settings.aiPromptWithNotes !== false;
+        this.withNotes = panel.settings.aiPromptWithNotes === true;
         this.prompt = null;
         this.textEl = null;
         this.statEl = null;
         this.answerEl = null;
         this.resultEl = null;
         this.openBtn = null;
+        this.article = null;          // { name, text } —— 选中的 md（可选）
     }
 
     onOpen() {
@@ -2052,7 +2168,7 @@ class AiSuggestModal extends obsidian_1.Modal {
         cb.type = "checkbox";
         cb.checked = this.withNotes;
         this.notesCb = cb;
-        lab.createSpan({ text: " 结构里带上已有文章名（判断更准，文本更长）" });
+        lab.createSpan({ text: " 复制时带上已有文章名（判断更准，但更费 token；默认关）" });
         cb.addEventListener("change", () => {
             this.withNotes = !!cb.checked;
             try {
@@ -2060,6 +2176,7 @@ class AiSuggestModal extends obsidian_1.Modal {
                 this.panel.plugin.saveSettings();
             } catch (e) { }
             this.renderPrompt();
+            this.previewAnswer();
         });
 
         this.statEl = contentEl.createDiv({ cls: "qf-ai-stat" });
@@ -2072,7 +2189,7 @@ class AiSuggestModal extends obsidian_1.Modal {
         this.copyBtn = copy;
         copy.addEventListener("click", (e) => {
             if (e && e.preventDefault) e.preventDefault();
-            this.copy(this.prompt.text);
+            this.copy(this.payload());
         });
         const copyTree = bar.createEl("button", { text: "只复制目录结构" });
         this.copyTreeBtn = copyTree;
@@ -2080,11 +2197,45 @@ class AiSuggestModal extends obsidian_1.Modal {
         const close = bar.createEl("button", { text: "关闭" });
         close.addEventListener("click", () => this.close());
 
+        /* 附件（可选）：选一个写好的 md，正文会一起复制过去，
+         * 也可以直接用它当新笔记的正文，省掉「建完再粘一遍」。
+         * 一次只收一个文件，多的请先合并。 */
+        const fileRow = contentEl.createDiv({ cls: "qf-ai-file" });
+        fileRow.createSpan({ cls: "qf-ai-name-lab", text: "文章（可选）" });
+        const pickFile = fileRow.createEl("button", { text: "选择 md 文件" });
+        this.fileNameEl = fileRow.createSpan({ cls: "qf-ai-file-name", text: "没选（选了就把正文一起复制、并能直接拿来建笔记）" });
+        this.clearFileBtn = fileRow.createEl("button", { cls: "qf-ai-file-clear", text: "清除" });
+        this.fileInput = fileRow.createEl("input", { cls: "qf-ai-file-input" });
+        this.fileInput.type = "file";
+        this.fileInput.accept = ".md,.markdown,.txt,text/markdown,text/plain";
+        pickFile.addEventListener("click", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            if (this.fileInput && this.fileInput.click) this.fileInput.click();
+        });
+        this.clearFileBtn.addEventListener("click", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            if (this.fileInput) this.fileInput.value = "";
+            this.setArticle(null);
+        });
+        this.fileInput.addEventListener("change", () => this.readArticleFile());
+        this.setArticle(null);
+
         /* 回填：把 AI 的回答整段粘进来就行，解析器只认「路径:」那一行 */
         contentEl.createEl("h4", { text: "把 AI 的回答粘回来" });
         this.answerEl = contentEl.createEl("textarea", { cls: "qf-ai-answer" });
         this.answerEl.addEventListener("input", () => this.previewAnswer());
         this.resultEl = contentEl.createDiv({ cls: "qf-ai-result" });
+
+        /* 笔记名：在这一步直接写完，一次就落盘。
+         * 以前这里点完只是把面板顶部的新建条展开，还得再回去起名 ——
+         * 面板折叠着或滚在下面时，看起来就是「点了没反应」。 */
+        const nameRow = contentEl.createDiv({ cls: "qf-ai-name" });
+        nameRow.createSpan({ cls: "qf-ai-name-lab", text: "笔记名" });
+        this.nameEl = nameRow.createEl("input", { cls: "qf-ai-name-input", type: "text" });
+        this.nameEl.placeholder = "写完按回车，或点右边按钮";
+        this.nameEl.addEventListener("keydown", (e) => {
+            if (e.key === "Enter") { e.preventDefault(); this.pick(); }
+        });
 
         const bar2 = contentEl.createDiv({ cls: "qf-ai-btns" });
         this.openBtn = bar2.createEl("button", { cls: "mod-cta", text: "在这个目录新建笔记" });
@@ -2108,12 +2259,18 @@ class AiSuggestModal extends obsidian_1.Modal {
     renderPrompt() {
         try { this.panel.index.ensure(); } catch (e) { }
         this.prompt = buildDirPrompt(this.panel.index, { withNotes: this.withNotes });
-        if (this.textEl) this.textEl.value = this.prompt.text;
+        const payload = this.payload();
+        if (this.textEl) this.textEl.value = payload;
         if (this.statEl) {
             this.statEl.setText(
-                "目录 " + this.prompt.folders + " 个 · 笔记 " + this.prompt.notes + " 篇 · 全文 " +
-                this.prompt.chars.toLocaleString("zh-CN") + " 字"
+                "目录 " + this.prompt.folders + " 个 · " +
+                (this.withNotes ? "含 " + this.prompt.notes + " 篇文章名 · " : "不带文章名 · ") +
+                "全文 " + payload.length.toLocaleString("zh-CN") + " 字" +
+                (this.article ? " · 含文章 " + this.article.name : "")
             );
+        }
+        if (this.copyBtn) {
+            this.copyBtn.setText(this.article ? "复制提示词 + 结构 + 文章" : "复制提示词 + 结构");
         }
         if (this.answerEl) {
             const tmpl = this.prompt.root ? this.prompt.root + "/分类/子目录" : "分类/子目录";
@@ -2121,20 +2278,68 @@ class AiSuggestModal extends obsidian_1.Modal {
         }
     }
 
+    /* 复制出去的整段：提示词 + 结构（+ 选中的文章正文） */
+    payload() {
+        const base = this.prompt ? this.prompt.text : "";
+        if (!this.article) return base;
+        return base + "\n\n【我的文章】文件名：" + this.article.name + "\n\n" +
+            String(this.article.text || "").replace(/\r\n?/g, "\n").trim();
+    }
+
+    setArticle(a) {
+        this.article = a || null;
+        if (this.fileNameEl) {
+            this.fileNameEl.setText(a
+                ? a.name + " · " + String(a.text || "").length.toLocaleString("zh-CN") + " 字"
+                : "没选（选了就把正文一起复制、并能直接拿来建笔记）");
+        }
+        if (this.clearFileBtn) this.clearFileBtn.style.display = a ? "" : "none";
+        /* 笔记名默认就取文件名：省一次输入，也让「AI 建议的目录 + 这篇正文」一步到位 */
+        if (a && this.nameEl && !sanitizeNoteName(this.nameEl.value)) {
+            this.nameEl.value = a.name.replace(/\.(md|markdown|txt)$/i, "");
+        }
+        this.renderPrompt();
+        this.previewAnswer();
+    }
+
+    readArticleFile() {
+        const f = this.fileInput && this.fileInput.files && this.fileInput.files[0];
+        if (!f) return;
+        if (!/\.(md|markdown|txt)$/i.test(String(f.name || ""))) {
+            new obsidian_1.Notice("只收 .md / .markdown / .txt，一次一个文件");
+            return;
+        }
+        const done = (text) => this.setArticle({ name: String(f.name || "文章.md"), text: String(text || "") });
+        const fail = () => new obsidian_1.Notice("读不了这个文件，换个编码试试");
+        try {
+            if (typeof FileReader === "function") {
+                const fr = new FileReader();
+                fr.onload = () => done(fr.result);
+                fr.onerror = fail;
+                fr.readAsText(f, "utf-8");
+                return;
+            }
+        } catch (e) { }
+        if (typeof f.text === "function") f.text().then(done, fail);
+        else fail();
+    }
+
     /* 解析当前粘进来的回答；没有路径就返回 null（按钮保持禁用） */
     suggested() {
         const text = (this.answerEl && this.answerEl.value) || "";
         const p = parseSuggestedDir(text, this.panel.index.roots);
         if (!p.path) return null;
-        return { path: p.path, rel: p.rel, isFile: p.isFile, exists: this.dirExists(p.path) };
+        const dirs = this.indexDirs();
+        /* AI 的写法先对回库里的真名，再判断存不存在 */
+        const fixed = resolveDirAgainst(p.path, dirs);
+        const path = fixed.path || p.path;
+        const root = String(this.panel.index.roots[0] || "");
+        const rel = root && path.indexOf(root + "/") === 0 ? path.slice(root.length + 1) : path;
+        return { path, rel, isFile: p.isFile, exists: this.dirExists(path, dirs), fixes: fixed.fixes };
     }
 
-    /* 目录在不在库里：先问 vault（真机有目录对象），再用索引里的目录前缀兜底（测试/未落盘的目录） */
-    dirExists(path) {
-        const vault = this.app.vault;
-        try {
-            if (vault && typeof vault.getAbstractFileByPath === "function" && vault.getAbstractFileByPath(path)) return true;
-        } catch (e) { }
+    /* 索引里出现过的所有目录（含各级父目录），相对库根的完整路径 */
+    indexDirs() {
         const all = new Set();
         for (const it of this.panel.index.items) {
             let d = it.dirRel;
@@ -2144,7 +2349,16 @@ class AiSuggestModal extends obsidian_1.Modal {
                 d = cut < 0 ? "" : d.slice(0, cut);
             }
         }
-        return all.has(path);
+        return all;
+    }
+
+    /* 目录在不在库里：先问 vault（真机有目录对象），再用索引里的目录前缀兜底（测试/未落盘的目录） */
+    dirExists(path, dirs) {
+        const vault = this.app.vault;
+        try {
+            if (vault && typeof vault.getAbstractFileByPath === "function" && vault.getAbstractFileByPath(path)) return true;
+        } catch (e) { }
+        return (dirs || this.indexDirs()).has(path);
     }
 
     previewAnswer() {
@@ -2157,22 +2371,44 @@ class AiSuggestModal extends obsidian_1.Modal {
             if (this.openBtn) this.openBtn.disabled = true;
             return;
         }
-        const tail = s.isFile ? "（AI 给的是文件路径，已取它所在目录）" : "";
-        this.resultEl.setText(
-            "→ 目标目录：" + (s.rel || s.path) + (s.exists ? "（已存在）" : "（新目录，新建时会自动创建）") + tail
-        );
+        const notes = [s.exists ? "已存在" : "新目录，新建时会自动创建"];
+        /* 写法被纠正过就说清楚，别让人以为库里真有个带空格的目录 */
+        if (s.fixes && s.fixes.length) {
+            notes.push("按库里写法纠正：" + s.fixes.map((f) => f.from + " → " + f.to).join("，"));
+        }
+        if (s.isFile) notes.push("AI 给的是文件路径，已取它所在目录");
+        if (this.article) notes.push("正文用 " + this.article.name);
+        this.resultEl.setText("→ 目标目录：" + (s.rel || s.path) + "（" + notes.join("；") + "）");
         this.resultEl.removeClass("is-ok");
         this.resultEl.removeClass("is-new");
         this.resultEl.addClass(s.exists ? "is-ok" : "is-new");
         if (this.openBtn) this.openBtn.disabled = false;
     }
 
-    pick() {
+    async pick() {
         const s = this.suggested();
-        if (!s) return;
-        const panel = this.panel;
-        this.close();
-        panel.openNewBar(s.path);
+        if (!s) { new obsidian_1.Notice("先粘回 AI 给出的路径"); return; }
+        const name = sanitizeNoteName(this.nameEl && this.nameEl.value);
+        if (!name) {
+            new obsidian_1.Notice("先写个笔记名");
+            if (this.resultEl) this.resultEl.setText("↑ 还差一个笔记名：在上面的输入框里写了再按回车。");
+            if (this.nameEl && this.nameEl.focus) this.nameEl.focus();
+            return;
+        }
+        if (this.openBtn) { this.openBtn.disabled = true; this.openBtn.setText("创建中…"); }
+        try {
+            const content = this.article
+                ? buildImportedNote(this.article.text, name, new Date(), this.panel.plugin.tokenOpts())
+                : undefined;
+            await this.panel.createNoteAt(s.path, name, content);
+            this.close();
+        } catch (e) {
+            const msg = e && e.message ? e.message : String(e);
+            new obsidian_1.Notice("创建失败：" + msg);
+            if (this.resultEl) this.resultEl.setText("创建失败：" + msg);
+        } finally {
+            if (this.openBtn) { this.openBtn.disabled = false; this.openBtn.setText("在这个目录新建笔记"); }
+        }
     }
 
     copy(text, msg) {
@@ -2974,6 +3210,9 @@ module.exports.FormatReportModal = FormatReportModal;
 module.exports.dirTreeInfo = dirTreeInfo;
 module.exports.buildDirPrompt = buildDirPrompt;
 module.exports.parseSuggestedDir = parseSuggestedDir;
+module.exports.resolveDirAgainst = resolveDirAgainst;
+module.exports.buildImportedNote = buildImportedNote;
+module.exports.cleanDirSeg = cleanDirSeg;
 module.exports.AiSuggestModal = AiSuggestModal;
 /* Token 统计（原 char-count-updater） */
 module.exports.splitFrontmatter = splitFrontmatter;
