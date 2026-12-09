@@ -1421,8 +1421,9 @@ function textOf(el) {
         const writes2 = [];
         const bakCreate = vault.create;
         const bakMk = vault.createFolder;
+        let written = "";
         vault.createFolder = async (p) => { writes2.push("dir:" + p); };
-        vault.create = async (p, data) => { writes2.push("file:" + p); return { path: p }; };
+        vault.create = async (p, data) => { writes2.push("file:" + p); written = String(data == null ? "" : data); return { path: p }; };
 
         modal.answerEl.value = "路径: " + ROOT + "/0_代码/代码_c_c++/基础知识\n理由: 同类";
         modal.answerEl.dispatch("input", {});
@@ -1440,6 +1441,12 @@ function textOf(el) {
         ok("同时建好那篇的空 fu_jian 附件仓",
             writes2.indexOf("dir:" + ROOT + "/0_代码/代码_c_c++/基础知识/AI 建议的目录/fu_jian") >= 0,
             writes2.filter((w) => w.endsWith("/fu_jian")).join(" | "));
+        /* 落盘的字节也要看：上次 fix-metadata 就是「只改了头、正文全丢」 */
+        ok("模板笔记落盘带 14 键与标题行",
+            FilesDiyPlugin.NOTE_TEMPLATE_KEYS.every((k) => written.indexOf(k.split(":")[0] + ":") >= 0) &&
+            written.indexOf("# AI 建议的目录") >= 0,
+            written.slice(0, 60));
+        ok("模板笔记用 CRLF、以空行结尾", written.indexOf("\r\n") > 0 && /\r\n$/.test(written));
 
         /* 附件：选一个 md，正文跟着复制走，也能直接当新笔记正文 */
         modal.nameEl.value = "";
@@ -1453,10 +1460,19 @@ function textOf(el) {
 
         modal.nameEl.value = "指针与数组";
         await modal.pick();
-        const written = writes2.filter((w) => w.startsWith("file:")).pop() || "";
+        const lastPath = writes2.filter((w) => w.startsWith("file:")).pop() || "";
         ok("建出来的笔记落在 AI 给的目录，并带上附件正文",
-            written === "file:" + ROOT + "/0_代码/代码_c_c++/基础知识/指针与数组/指针与数组.md",
-            written);
+            lastPath === "file:" + ROOT + "/0_代码/代码_c_c++/基础知识/指针与数组/指针与数组.md",
+            lastPath);
+        /* 正文不能只剩开头：标题、第一段都要在，且总行数没塌 */
+        ok("导入的正文完整写进笔记（不是只有前几行）",
+            written.indexOf("# 指针与数组") > 0 && written.indexOf("正文第一段。") > 0 &&
+            /\r\n$/.test(written) && written.split("\r\n").length >= 14,
+            written.split("\r\n").length + " 行");
+        ok("导入时 14 键齐全，token_count 按正文算",
+            FilesDiyPlugin.NOTE_TEMPLATE_KEYS.every((k) => written.indexOf(k.split(":")[0] + ":") >= 0) &&
+            /token_count: [1-9]/.test(written),
+            (written.match(/token_count: \d+/) || ["无"])[0]);
 
         modal.setArticle(null);
         ok("清除附件后复制文本回到只有提示词 + 结构",
