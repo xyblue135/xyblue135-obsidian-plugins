@@ -1017,6 +1017,15 @@ function textOf(el) {
             FilesDiyPlugin.stamp17(new Date(2026, 11, 8, 23, 26, 42, 123)));
         ok("新文件用 CRLF（和库里正文一致，避免整篇 diff）",
             body.indexOf("\r\n") > 0 && body.indexOf("\n\n") < 0);
+        /* 正文不写 H1：笔记名已经是文件名，正文再顶一个「# 名字」纯属重复 */
+        ok("模板正文没有「# 笔记名」这一行",
+            body.indexOf("\r\n# ") < 0 && body.split("\r\n").length === 17,
+            JSON.stringify(body.slice(-40)));
+        ok("模板末尾是一个空行（接完 frontmatter 就结束）",
+            /\r\n---\r\n$/.test(body), JSON.stringify(body.slice(-20)));
+        ok("正文是空的时候也走模板、不写标题",
+            FilesDiyPlugin.buildImportedNote("   ", "空文章", new Date(2026, 11, 8, 23, 26, 42, 123))
+                .indexOf("# ") < 0);
 
         // 面板：新建条 + 提交
         panel.input.value = "";
@@ -1442,10 +1451,10 @@ function textOf(el) {
             writes2.indexOf("dir:" + ROOT + "/0_代码/代码_c_c++/基础知识/AI 建议的目录/fu_jian") >= 0,
             writes2.filter((w) => w.endsWith("/fu_jian")).join(" | "));
         /* 落盘的字节也要看：上次 fix-metadata 就是「只改了头、正文全丢」 */
-        ok("模板笔记落盘带 14 键与标题行",
+        ok("模板笔记落盘带 14 键、正文留空（不写 # 标题）",
             FilesDiyPlugin.NOTE_TEMPLATE_KEYS.every((k) => written.indexOf(k.split(":")[0] + ":") >= 0) &&
-            written.indexOf("# AI 建议的目录") >= 0,
-            written.slice(0, 60));
+            written.indexOf("\r\n# ") < 0,
+            JSON.stringify(written.slice(-40)));
         ok("模板笔记用 CRLF、以空行结尾", written.indexOf("\r\n") > 0 && /\r\n$/.test(written));
 
         /* 附件：选一个 md，正文跟着复制走，也能直接当新笔记正文 */

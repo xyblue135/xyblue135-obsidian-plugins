@@ -78,7 +78,7 @@ function ok(name, cond, detail) {
     const index = plugin.index;
     index.build();
     const items = index.items;
-    ok("索引篇数 = 766", items.length === 766, "实际 " + items.length);
+    ok("索引篇数 = 768（含 12-10 之后新建的 2 篇）", items.length === 768, "实际 " + items.length);
 
     /* 3. 用 JS 侧格式规则复算，和 pyyaml 体检对账 */
     const sum = { missing: 0, empty: 0, fail: 0, warn: 0 };
@@ -91,14 +91,14 @@ function ok(name, cond, detail) {
     }
     ok("格式错 fail = 0（与 pyyaml 一致）", sum.fail === 0, JSON.stringify(sum));
     ok("缺键 missing = 0", sum.missing === 0, "missing=" + sum.missing);
-    ok("空值 empty = 126（基线）", sum.empty === 126, "empty=" + sum.empty);
+    ok("空值 empty = 146（126 + 新建笔记的 10 个空 AI 键 × 2）", sum.empty === 146, "empty=" + sum.empty);
     ok("超长 warn = 25", sum.warn === 25, "warn=" + sum.warn);
     ok("每篇都带 format 字段", items.every((i) => i.format), "");
 
     /* 4. 面板筛选：@缺键 / @格式 应与上面数字自洽 */
     const nokey = index.search("@缺键").length;
     const bad = index.search("@格式").length;
-    ok("@缺键 篇数 = 22", nokey === 22, "实际 " + nokey);
+    ok("@缺键 篇数 = 24（22 + 新建 2 篇）", nokey === 24, "实际 " + nokey);
     ok("@格式 筛出 0 篇", bad === 0, "实际 " + bad);
 
     console.log("\n通过 " + pass + " / " + (pass + fail));

@@ -319,11 +319,13 @@ const NOTE_TEMPLATE_KEYS = [
     "AI_qa:",
 ];
 
-/* 换行用 CRLF —— 库里正文都是 CRLF，混进 LF 会让 diff 整篇变动。 */
+/* 换行用 CRLF —— 库里正文都是 CRLF，混进 LF 会让 diff 整篇变动。
+ * 正文留空：不写「# 笔记名」。笔记名已经是文件名，正文再顶一个 H1 等于重复一行，
+ * 而且用户自己排标题时还得先删掉它。 */
 function newNoteContent(name, now) {
     const s = stamp17(now);
     const lines = NOTE_TEMPLATE_KEYS.map((l) => l.replace("{{timestamp}}", s));
-    return ["---"].concat(lines, ["---", "", "# " + sanitizeNoteName(name), ""]).join("\r\n");
+    return ["---"].concat(lines, ["---", ""]).join("\r\n");
 }
 
 /* 用现成的 md 建笔记（「让 AI 建议目录」里选了附件时走这条）。
