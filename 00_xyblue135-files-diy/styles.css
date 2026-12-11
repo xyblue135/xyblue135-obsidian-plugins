@@ -38,7 +38,7 @@
     padding: 0 8px;
     font-size: 13px;
     line-height: 28px;
-    border-radius: 6px;
+    border-radius: 0;
     border: 1px solid var(--background-modifier-border);
     background: var(--background-secondary);
     color: var(--text-normal);
@@ -72,7 +72,7 @@
     height: 26px;
     padding: 0;
     border: none;
-    border-radius: 5px;
+    border-radius: 0;
     background: transparent;
     color: var(--text-muted);
     cursor: pointer;
@@ -96,9 +96,23 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 3px;
-    padding: 0 8px 7px;
+    padding: 0 8px 3px;
     flex: 0 0 auto;
+    border-bottom: none;
+}
+
+/* 第二排：最近打开。两排（条件 / 记录）是一个整体，只在这排下面画分隔线 */
+.qf-panel .qf-presets-recent {
+    padding: 0 8px 7px;
     border-bottom: 1px solid var(--background-modifier-border);
+}
+
+/* 最近打开比上面那排条件稍微显眼：它是唯一带「记录」含义的入口 */
+.qf-panel .qf-presets-recent .qf-chip {
+    height: 21px;
+    padding: 0 8px;
+    font-size: 11px;
+    color: var(--text-normal);
 }
 
 .qf-panel .qf-chip {
@@ -106,7 +120,7 @@
     height: 19px;
     padding: 0 6px;
     border: 1px solid var(--background-modifier-border);
-    border-radius: 10px;
+    border-radius: 0;
     background: var(--background-secondary);
     color: var(--text-muted);
     font-size: 10.5px;
@@ -162,7 +176,7 @@
     height: 22px;
     padding: 0 6px;
     font-size: 12px;
-    border-radius: 4px;
+    border-radius: 0;
 }
 
 .qf-panel .qf-newbar-ok,
@@ -171,7 +185,7 @@
     height: 20px;
     padding: 0 7px;
     border: 1px solid var(--background-modifier-border);
-    border-radius: 4px;
+    border-radius: 0;
     background: transparent;
     color: var(--text-muted);
     font-size: 11px;
@@ -243,7 +257,7 @@
     height: 16px;
     padding: 0 6px;
     border: 1px solid var(--background-modifier-border);
-    border-radius: 8px;
+    border-radius: 0;
     background: transparent;
     color: var(--text-muted);
     font-size: 10px;
@@ -412,11 +426,22 @@
     height: 1px;
 }
 
+/* 最近在面板里点开过：行尾一个 4px 小方块（方形，跟面板一致），极淡 ——
+ * 只是个「这篇刚看过」的线索，不抢状态灯和时效文字的注意力 */
+.qf-panel .qf-recent-dot {
+    flex: 0 0 auto;
+    width: 4px;
+    height: 4px;
+    border-radius: 0;
+    background: var(--text-faint);
+    opacity: 0.6;
+}
+
 .qf-panel .qf-dot {
     flex: 0 0 auto;
     width: 7px;
     height: 7px;
-    border-radius: 50%;
+    border-radius: 0;
     background: var(--background-modifier-border-hover);
 }
 
@@ -601,7 +626,7 @@
 
 .qf-modal .qf-panel {
     height: min(62vh, 560px);
-    border-radius: var(--modal-radius, 12px);
+    border-radius: 0;
 }
 
 .qf-modal .qf-head {
@@ -646,7 +671,7 @@
     display: inline-block;
     max-width: 100%;
     padding: 4px 8px;
-    border-radius: 4px;
+    border-radius: 0;
     background: var(--background-secondary);
     color: var(--text-normal);
     font-size: 0.85em;
@@ -661,7 +686,7 @@
 .qf-confirm .qf-confirm-warn {
     padding: 8px 10px;
     border-left: 3px solid var(--text-error);
-    border-radius: 4px;
+    border-radius: 0;
     background: var(--background-modifier-error, rgba(233, 49, 71, 0.1));
     color: var(--text-normal);
     font-size: 0.9em;
@@ -776,7 +801,7 @@
     box-sizing: border-box;
     padding: 8px 10px;
     border: 1px solid var(--background-modifier-border);
-    border-radius: 6px;
+    border-radius: 0;
     background: var(--background-secondary);
     color: var(--text-normal);
     font-family: var(--font-monospace);
@@ -793,7 +818,7 @@
     box-sizing: border-box;
     padding: 6px 8px;
     border: 1px solid var(--background-modifier-border);
-    border-radius: 6px;
+    border-radius: 0;
     background: var(--background-primary);
     color: var(--text-normal);
     font-family: var(--font-monospace);
@@ -860,7 +885,7 @@
     height: 30px;
     padding: 0 8px;
     border: 1px solid var(--background-modifier-border);
-    border-radius: 6px;
+    border-radius: 0;
     background: var(--background-primary);
     color: var(--text-normal);
     font-size: 13px;

@@ -33,6 +33,8 @@ function pathInWhitelist(p, roots) {
     return list.some((r) => p === r || p.indexOf(r + "/") === 0);
 }
 
+const RECENT_MAX = 40;          // 「最近打开」只留这么多条，够回看，又不至于把 data.json 撑大
+
 const DEFAULT_SETTINGS = {
     whitelist: DEFAULT_WHITELIST.slice(),
     pinyinEnabled: true,
@@ -54,6 +56,9 @@ const DEFAULT_SETTINGS = {
     aiPromptWithNotes: false,
     staleDays: 90,              // 筛「未完成」时，超过这么多天没更新算搁置（原待完成工作台的阈值）
     expandedDirs: null,         // null = 未初始化，按 defaultExpandDepth 展开
+    /* 最近在面板里点开过的笔记：[{path, t}]，最新的在前，最多 40 条。
+     * 只是本地面板的使用记录（存在 data.json），不写进笔记、不进 frontmatter。 */
+    recentNotes: [],
 
     /* ---- Token 统计（2026-12-09 由 char-count-updater 并入） ----
      * 只写已存在的 token_count 键（模板里本来就有），不新建任何字段。
@@ -660,6 +665,19 @@ class FilesDiyIndex {
         return this;
     }
 
+    /* 「最近打开」的 path -> 时间戳。这不是笔记里的数据，是面板自己的使用记录，
+     * 所以不进 build()、不参与 markDirty —— 点开一篇不该让整棵索引重建。
+     * 只有 40 条，每次查询现做一张 Map，比维护缓存和失效逻辑便宜。 */
+    recentMap() {
+        const out = new Map();
+        const list = this.plugin.settings.recentNotes;
+        if (!Array.isArray(list)) return out;
+        for (const r of list) {
+            if (r && r.path && !out.has(r.path)) out.set(r.path, Number(r.t) || 0);
+        }
+        return out;
+    }
+
     /* 查询串 -> { text, dirs, tags, states, vis, flags, sort }
      *
      *   /分类   #标签
@@ -670,6 +688,7 @@ class FilesDiyIndex {
      *   @长 @长2000                篇幅（token_count，裸 @长 默认 1500，p75 是 1799）
      *   @空 @短                    空壳（<100 字，全库 10 篇）/ 短文（<800 字）
      *   @异名 @同名                 文件名 vs 所在文件夹名（库里约定「名字/名字.md」）
+     *   @最近                      面板里最近点开过的（本地记录，最多 40 篇，按打开时间倒序）
      *   ~深度 ~篇幅 ~时间 ~名称      覆盖相关度排序
      *
      * 多个条件之间是 AND，可与文本 token 混用。 */
@@ -713,6 +732,10 @@ class FilesDiyIndex {
                 /* 结构体检：文件名与所在文件夹名一致（库里约定「名字/名字.md」） */
                 if (v === "异名" || v === "名不符" || v === "nomatch" || v === "mismatch") { out.flags.push({ type: "namesplit" }); continue; }
                 if (v === "同名" || v === "match") { out.flags.push({ type: "namesame" }); continue; }
+                /* 使用记录（不是笔记内容）：面板里最近点开过的，最多 40 篇 */
+                if (v === "最近" || v === "最近打开" || v === "recentopen" || v === "seen") {
+                    out.flags.push({ type: "recentopen" }); continue;
+                }
                 if ((m = /^(?:深|deep)(\d+)$/.exec(v))) { out.flags.push({ type: "depth", min: +m[1] }); continue; }
                 if (v === "深" || v === "deep") { out.flags.push({ type: "depth", min: 40 }); continue; }
                 if ((m = /^(?:长|long)(\d+)$/.exec(v))) { out.flags.push({ type: "size", min: +m[1] }); continue; }
@@ -724,7 +747,7 @@ class FilesDiyIndex {
     }
 
     /* 数值 / 时效类过滤（放在循环外，避免每个 item 重复解析 query） */
-    matchFlags(item, flags) {
+    matchFlags(item, flags, recentAt) {
         for (const f of flags) {
             if (f.type === "fresh") {
                 if (!item.freshness || f.any.indexOf(item.freshness) < 0) return false;
@@ -745,6 +768,9 @@ class FilesDiyIndex {
                 if (item.dirName && item.dirName === item.name) return false;
             } else if (f.type === "namesame") {
                 if (!item.dirName || item.dirName !== item.name) return false;
+            } else if (f.type === "recentopen") {
+                /* 只在「面板里点开过、且还在记录里」的笔记 */
+                if (!recentAt || !recentAt.has(item.path)) return false;
             }
         }
         return true;
@@ -842,11 +868,12 @@ class FilesDiyIndex {
             parsed.vis.length || parsed.flags.length;
         if (!hasText && !hasFilter) return [];
 
+        const recentAt = this.recentMap();
         const results = [];
         for (const item of this.items) {
             if (parsed.states.length && parsed.states.indexOf(item.status) < 0) continue;
             if (parsed.vis.length && parsed.vis.indexOf(item.visibility) < 0) continue;
-            if (!this.matchFlags(item, parsed.flags)) continue;
+            if (!this.matchFlags(item, parsed.flags, recentAt)) continue;
             if (parsed.dirs.length) {
                 const d = item.dirRel.toLowerCase();
                 if (!parsed.dirs.every((x) => d.indexOf(x) >= 0)) continue;
@@ -871,7 +898,14 @@ class FilesDiyIndex {
             results.push({ item, score: total, charPos });
         }
         const sorter = SORTERS[parsed.sort];
+        const wantsRecent = parsed.flags.some((f) => f.type === "recentopen");
         if (sorter) results.sort(sorter);
+        else if (wantsRecent) {
+            /* 筛「最近打开」而没写 ~ 排序时，按打开时间倒序 —— 刚看过的在最前，
+             * 否则它只是一堆零散的命中，看不出「最近」在哪。 */
+            results.sort((a, b) => (recentAt.get(b.item.path) || 0) - (recentAt.get(a.item.path) || 0)
+                || (b.item.updated - a.item.updated));
+        }
         else results.sort((a, b) => (b.score - a.score) || (b.item.updated - a.item.updated));
         return results;
     }
@@ -1206,7 +1240,7 @@ class FinderPanel {
             attr: {
                 placeholder: this.compact
                     ? "筛选目录树：拼音 / @undone / /分类"
-                    : "筛选目录树：标题 / 拼音首字母(fxdl) / @undone / @unopen / @过时 / @深40 / @空 / @异名 / /分类 / #标签（多个条件用空格隔开即 AND）",
+                    : "筛选目录树：标题 / 拼音首字母(fxdl) / @undone / @unopen / @过时 / @深40 / @空 / @异名 / @最近 / /分类 / #标签（多个条件用空格隔开即 AND）",
                 spellcheck: "false",
                 autocomplete: "off",
             },
@@ -1222,6 +1256,9 @@ class FinderPanel {
 
         /* 常用命令条：把最高频的几个 @ 条件做成按钮，省得记语法 */
         this.presetsEl = root.createDiv({ cls: "qf-presets" });
+        /* 第二排只有「最近打开」。它不是体检条件，而是「我这几天在翻什么」，
+         * 和上面那排（未完成 / 缺元 / 格式）不是一类，单开一行。 */
+        this.recentEl = root.createDiv({ cls: "qf-presets qf-presets-recent" });
         this.renderPresets();
 
         /* 新建笔记条：平时收起，点 + 才展开（面板窄，不能常驻一个空输入框） */
@@ -1404,23 +1441,57 @@ class FinderPanel {
         if (!box) return;
         box.empty();
         this.chips = [];
-        for (const p of PRESETS) {
-            const btn = box.createEl("button", { cls: "qf-chip", text: p.label });
-            btn.dataset.token = p.token;
-            btn.title = p.token + "\n" + p.hint + "\n（再点一次取消）";
-            btn.addEventListener("click", (e) => {
-                if (e && e.preventDefault) e.preventDefault();
-                this.applyPreset(p.token);
-            });
-            this.chips.push({ el: btn, token: p.token });
+        for (const p of PRESETS) this.addChip(box, p.label, p.token, p.hint);
+
+        /* 第二排：最近打开。文案带条数，一眼知道记录里有多少（设了上限 40）。 */
+        if (this.recentEl) {
+            this.recentEl.empty();
+            this.recentChip = this.addChip(
+                this.recentEl,
+                this.recentLabel(),
+                "@最近",
+                "在面板里最近点开过的笔记，最多 " + RECENT_MAX + " 篇，按打开时间倒序\n"
+                + "只是本地使用记录（data.json），不写进笔记、不改 frontmatter"
+            );
         }
         this.syncPresets();
+    }
+
+    /* 「最近打开 12」；还没点过任何一篇时不带数字 */
+    recentLabel() {
+        const list = this.plugin.settings.recentNotes;
+        const n = Array.isArray(list) ? list.length : 0;
+        return n ? "最近打开 " + n : "最近打开";
+    }
+
+    addChip(box, label, token, hint) {
+        const btn = box.createEl("button", { cls: "qf-chip", text: label });
+        btn.dataset.token = token;
+        btn.title = token + "\n" + hint + "\n（再点一次取消）";
+        btn.addEventListener("click", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            this.applyPreset(token);
+        });
+        this.chips.push({ el: btn, token });
+        return btn;
+    }
+
+    /* 点开一篇后只改这一个按钮的字，不整条重绘 —— 点完紧接着就要在编辑器里干活 */
+    updateRecentChip() {
+        const el = this.recentChip;
+        if (!el) return;
+        const s = this.recentLabel();
+        if (el.textContent === s) return;          // 没变就不碰 DOM
+        if (typeof el.setText === "function") el.setText(s);
+        else el.textContent = s;
     }
 
     /* 输入框里已经有这个条件 -> 按钮点亮 */
     syncPresets() {
         const toks = String((this.input && this.input.value) || "").trim().split(/\s+/).filter(Boolean);
         for (const c of this.chips || []) c.el.toggleClass("is-on", toks.indexOf(c.token) >= 0);
+        /* 记录条数可能在别处变过（另一个面板、或者笔记被删），顺手对齐一下 */
+        this.updateRecentChip();
     }
 
     /* 点按钮 = 改输入框里的条件，和手打完全等价（不另开一套过滤逻辑）。
@@ -1550,6 +1621,8 @@ class FinderPanel {
 
         /* 展开集合由 buildFilter 自己按「条件是否变了」决定，这里不再额外记账 */
         this.filter = q ? this.buildFilter(q) : null;
+        /* 最近打开：整棵树共用一份，别在 noteRow 里逐行 new Map（全展开 958 行） */
+        this._recent = this.index.recentMap();
 
         this.body.empty();
         this.rows = [];
@@ -1609,6 +1682,10 @@ class FinderPanel {
         let open;
         if (this.filter && this.filter.q === q) {
             open = new Set(this.filter.open);
+        } else if (parsed.flags.some((f) => f.type === "recentopen")) {
+            /* 「最近打开」最多 40 条，点它就是想看是哪几篇 —— 默认全展开，
+             * 不然只看到一排目录和「12/72」，还得再点好几下。 */
+            open = new Set(counts.keys());
         } else {
             open = new Set();
         }
@@ -1812,6 +1889,12 @@ class FinderPanel {
         const name = row.createSpan({ cls: "qf-wname" });
         name.innerHTML = highlightName(item.name, charPos && charPos.length ? charPos : null);
         this.flagDots(row, item);
+        /* 最近在面板里点开过 -> 行尾一个 4px 小方块（方形，跟面板一致）。
+         * 只是给人一点「这篇我刚看过」的线索，不参与筛选（筛选是 @最近）。 */
+        if (this._recent && this._recent.has(item.path)) {
+            row.addClass("is-recent");
+            row.createSpan({ cls: "qf-recent-dot", attr: { title: "最近打开" } });
+        }
         this.detailLine(row, item, this.railWidth(depth) + nameOffset);
         row.title = this.tooltip(item);
         row.addEventListener("click", (e) => {
@@ -2042,7 +2125,22 @@ class FinderPanel {
         let mode = false;
         if (e && (e.ctrlKey || e.metaKey)) mode = "tab";
         else if (e && e.shiftKey) mode = "split";
+        /* 先记账再打开：openLinkText 会切走焦点，把记录挂在它后面容易漏 */
+        this.plugin.recordRecent(item.path);
+        this.markRecentRow(item);
+        this.updateRecentChip();
         this.app.workspace.openLinkText(item.path, "", mode);
+    }
+
+    /* 就地给刚点的那一行加标记，不整棵重绘 —— 重绘会动滚动位置。
+     * 下次任何重绘时 noteRow 会照 _recent 自己补上，两条路径结果一致。 */
+    markRecentRow(item) {
+        if (this._recent) this._recent.set(item.path, Date.now());
+        const row = (this.rows || []).find((r) => r.node && r.node.item && r.node.item.path === item.path);
+        if (!row || !row.el || row._recentMarked) return;
+        row._recentMarked = true;
+        if (row.el.addClass) row.el.addClass("is-recent");
+        if (row.el.createSpan) row.el.createSpan({ cls: "qf-recent-dot", attr: { title: "最近打开" } });
     }
 
     /* 笔记行右键：同样只有两项。
@@ -2982,11 +3080,38 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
 
     onunload() {
         if (this._refreshTimer) window.clearTimeout(this._refreshTimer);
+        /* 还没落盘的「最近打开」别丢：卸载时补一次 */
+        if (this._recentTimer) {
+            window.clearTimeout(this._recentTimer);
+            this._recentTimer = null;
+            Promise.resolve(this.saveSettings()).catch(() => { });
+        }
         for (const timer of (this._tokenTimers || new Map()).values()) window.clearTimeout(timer);
         if (this._tokenTimers) this._tokenTimers.clear();
         if (this._selfWrites) this._selfWrites.clear();
         this.app.workspace.detachLeavesOfType(VIEW_TYPE);
         this.index = null;
+    }
+
+    /* 「最近打开」记账：只存 path + 时间戳，最新的在前，最多 RECENT_MAX 条 ——
+     * 这是「浏览记录」，不是笔记元数据，绝不写进笔记或 frontmatter。
+     * 600ms 防抖写盘：连着点几篇只会存一次 data.json。 */
+    recordRecent(pathOrFile) {
+        const path = typeof pathOrFile === "string" ? pathOrFile : (pathOrFile && pathOrFile.path);
+        if (!path) return;
+        const list = Array.isArray(this.settings.recentNotes) ? this.settings.recentNotes : [];
+        const next = [{ path, t: Date.now() }];
+        for (const r of list) {
+            if (!r || !r.path || r.path === path) continue;
+            next.push({ path: r.path, t: Number(r.t) || 0 });
+            if (next.length >= RECENT_MAX) break;
+        }
+        this.settings.recentNotes = next;
+        if (this._recentTimer) window.clearTimeout(this._recentTimer);
+        this._recentTimer = window.setTimeout(() => {
+            this._recentTimer = null;
+            Promise.resolve(this.saveSettings()).catch(() => { });
+        }, 600);
     }
 
     scheduleRefresh() {
@@ -3184,6 +3309,8 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
             loaded.whitelist = legacy && legacy !== "my_blog/00_docs" ? [legacy] : DEFAULT_WHITELIST.slice();
         }
         delete loaded.rootFolder;
+        /* 浏览记录：老库没有这个键；data.json 里被手改坏了就当空表，别让它把面板带崩 */
+        if (!Array.isArray(loaded.recentNotes)) loaded.recentNotes = [];
         this.settings = loaded;
     }
 
@@ -3199,6 +3326,7 @@ module.exports.FilesDiyIndex = FilesDiyIndex;
 module.exports.normalizeFreshness = normalizeFreshness;
 module.exports.FRESH_LABEL = FRESH_LABEL;
 module.exports.PRESETS = PRESETS;
+module.exports.RECENT_MAX = RECENT_MAX;
 /* 新建笔记相关的纯函数（测试直接验路径与模板文本） */
 module.exports.META_FIELDS = META_FIELDS;
 module.exports.stamp17 = stamp17;

@@ -802,10 +802,13 @@ function textOf(el) {
 
         panel.input.value = "";
         panel.render();
-        ok("命令条渲染出按钮", panel.chips.length === PRESETS.length, panel.chips.length + " 个");
-        ok("按钮文案与配置一致",
-            panel.chips.map((c) => c.el.textContent).join(",") === PRESETS.map((p) => p.label).join(","),
-            panel.chips.map((c) => c.el.textContent).join(" "));
+        ok("命令条渲染出按钮（7 个条件 + 第二排的最近打开）",
+            panel.chips.length === PRESETS.length + 1, panel.chips.length + " 个");
+        const labels = panel.chips.map((c) => c.el.textContent);
+        ok("按钮文案与配置一致（条件按 PRESETS 顺序，最后是最近打开）",
+            labels.slice(0, PRESETS.length).join(",") === PRESETS.map((p) => p.label).join(",") &&
+            /^最近打开/.test(labels[PRESETS.length] || ""),
+            labels.join(" "));
 
         // 点第一个 = 筛未完成
         panel.chips[0].el.dispatch("click");
@@ -1574,6 +1577,97 @@ function textOf(el) {
         vault.createFolder = bakMk;
 
         Object.defineProperty(global, "navigator", { value: bakNav, configurable: true, writable: true });
+    }
+
+    /* ---- 14. 最近打开（面板自己的使用记录，不碰笔记） ---- */
+    console.log("\n=== 14. 最近打开 ===");
+    {
+        const MAX = FilesDiyPlugin.RECENT_MAX;
+        ok("上限 40 条", MAX === 40, String(MAX));
+
+        const paths = index.items.map((i) => i.path);
+        plugin.settings.recentNotes = [];
+        plugin.recordRecent(paths[0]);
+        ok("点一次记一条", plugin.settings.recentNotes.length === 1 &&
+            plugin.settings.recentNotes[0].path === paths[0],
+            JSON.stringify(plugin.settings.recentNotes[0]));
+        plugin.recordRecent(paths[1]);
+        ok("新点的排在最前", plugin.settings.recentNotes[0].path === paths[1]);
+        plugin.recordRecent(paths[0]);
+        ok("重复点同一篇只挪到最前，不留第二份",
+            plugin.settings.recentNotes.length === 2 && plugin.settings.recentNotes[0].path === paths[0],
+            plugin.settings.recentNotes.map((r) => r.path.split("/").pop()).join(" > "));
+
+        for (let i = 0; i < MAX + 5; i++) plugin.recordRecent(paths[10 + i]);
+        ok("超过上限只留最近 40 条", plugin.settings.recentNotes.length === MAX,
+            plugin.settings.recentNotes.length + " 条");
+        ok("挤掉的是最早那批", plugin.settings.recentNotes.every((r) => r.path !== paths[0]));
+
+        /* 排序：把时间拉开，验证「最近打开」这张单子真的是时间序 */
+        plugin.settings.recentNotes = [
+            { path: paths[5], t: 5000 },
+            { path: paths[3], t: 9000 },
+            { path: paths[7], t: 1000 },
+        ];
+        const res = index.search("@最近");
+        ok("@最近 只返回记录里的笔记", res.length === 3 &&
+            res.every((r) => [paths[5], paths[3], paths[7]].indexOf(r.item.path) >= 0),
+            res.map((r) => r.item.path.split("/").pop()).join(" , "));
+        ok("@最近 默认按打开时间倒序（刚看的在最前）",
+            res.map((r) => r.item.path).join("|") === [paths[3], paths[5], paths[7]].join("|"),
+            res.map((r) => r.item.path.split("/").pop()).join(" > "));
+        const pq = index.parseQuery("@最近 @undone");
+        ok("@最近 能和手打条件 AND", pq.flags.length === 1 && pq.states.length === 1 && pq.text.length === 0,
+            JSON.stringify(pq));
+        ok("@最近打开 / @seen 同义",
+            index.parseQuery("@最近打开").flags[0].type === "recentopen" &&
+            index.parseQuery("@seen").flags[0].type === "recentopen");
+
+        /* 面板：第二排按钮 */
+        panel.input.value = "";
+        panel.render();
+        const bar = panel.recentEl;
+        ok("第二排只有一个「最近打开」按钮",
+            !!bar && bar.children.length === 1 && /^最近打开/.test(bar.children[0].textContent),
+            bar ? bar.children[0].textContent : "无");
+        ok("按钮文案带记录条数", /3$/.test(bar.children[0].textContent), bar.children[0].textContent);
+        bar.children[0].dispatch("click");
+        ok("点「最近打开」= 填入 @最近 并只剩这 3 篇",
+            panel.input.value === "@最近" && panel.filter && panel.filter.total === 3,
+            JSON.stringify(panel.input.value) + " / " + (panel.filter && panel.filter.total));
+        ok("点「最近打开」默认展开命中目录（点一下就能看到是哪几篇）",
+            panel.filter.open.size > 0 && panel.rows.some((r) => r.kind === "note"),
+            "展开 " + panel.filter.open.size + " 个目录 / " + panel.rows.length + " 行");
+
+        /* 标记：重绘时记录里的行带方块 */
+        panel.input.value = "";
+        panel.render();
+        panel.expandAll(true);
+        const markedRow = panel.rows.find((r) => r.node && r.node.item && r.node.item.path === paths[3]);
+        ok("重绘后记录里的行带最近标记",
+            !!markedRow && markedRow.el.hasClass("is-recent") &&
+            markedRow.el.children.some((c) => c.hasClass("qf-recent-dot")),
+            markedRow ? "有" : "这行没渲染");
+
+        /* 点开一篇：记账 + 当场加标记 + 按钮数字更新，不整棵重绘 */
+        plugin.settings.recentNotes = [];
+        panel.render();
+        panel.expandAll(true);
+        const fresh = panel.rows.find((r) => r.node && r.node.item && r.node.item.path === paths[8]);
+        ok("清空记录后这一行没有标记", !!fresh && !fresh.el.hasClass("is-recent"));
+        panel.openItem(index.items.find((i) => i.path === paths[8]));
+        ok("在面板里点开一篇会记账",
+            plugin.settings.recentNotes.length === 1 && plugin.settings.recentNotes[0].path === paths[8],
+            JSON.stringify(plugin.settings.recentNotes));
+        ok("点开后当前行立刻带标记（不重绘滚动）",
+            fresh.el.hasClass("is-recent") && fresh.el.children.some((c) => c.hasClass("qf-recent-dot")));
+        ok("第二排按钮的字跟着变成 1", /1$/.test(panel.recentEl.children[0].textContent),
+            panel.recentEl.children[0].textContent);
+
+        plugin.settings.recentNotes = [];
+        panel.input.value = "";
+        panel.render();
+        panel.expandAll(false);
     }
 
     console.log("\n" + "=".repeat(48));
