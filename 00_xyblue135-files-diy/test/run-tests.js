@@ -848,6 +848,66 @@ function textOf(el) {
         ok("互斥后仍有结果", index.search(panel.input.value).length > 0,
             index.search(panel.input.value).length + " 条");
 
+        /* 一键只看一项：点第二个按钮要把第一个换掉，不是叠加。
+         * 想看「未完成 且 缺元」自己手打 —— 那是两回事。 */
+        panel.input.value = "@undone";
+        panel.applyPreset("@缺元");
+        ok("点「缺元」把「未完成」换掉（按钮不叠加）", panel.input.value === "@缺元",
+            JSON.stringify(panel.input.value));
+        ok("换掉之后点亮的是「缺元」不是「未完成」",
+            panel.chips.find((c) => c.token === "@缺元").el.hasClass("is-on") &&
+            !panel.chips.find((c) => c.token === "@undone").el.hasClass("is-on"),
+            panel.chips.filter((c) => c.el.hasClass("is-on")).map((c) => c.token).join(","));
+        panel.input.value = "@undone @缺元";
+        panel.render();
+        ok("手打两串 @ 才算组合（两个按钮同时亮）",
+            panel.chips.filter((c) => c.el.hasClass("is-on")).length === 2,
+            panel.chips.filter((c) => c.el.hasClass("is-on")).map((c) => c.token).join(","));
+        const combo = index.search("@undone @缺元").length;
+        ok("组合条件的结果是两项的交集（不是 0）",
+            combo > 0 && combo <= index.search("@undone").length && combo <= index.search("@缺元").length,
+            combo + " 篇");
+        panel.applyPreset("@私密");
+        ok("手打了组合再点按钮 → 只剩这一个条件", panel.input.value === "@私密",
+            JSON.stringify(panel.input.value));
+        panel.input.value = "docker @undone";
+        panel.applyPreset("@空");
+        ok("点按钮只接管 @，手打的搜索词留着",
+            panel.input.value === "docker @空", JSON.stringify(panel.input.value));
+        panel.input.value = "";
+        panel.render();
+
+        /* 「长篇」这个按钮撤掉了（用户不要），@长 手打仍然有效 */
+        ok("命令条里没有「长篇」按钮", !PRESETS.some((p) => p.token === "@长2000"),
+            PRESETS.map((p) => p.label).join(","));
+        ok("手打 @长 仍然按篇幅筛", index.search("@长2000").length >= 0 &&
+            index.search("@长2000").every((x) => x.item.tokens >= 2000),
+            index.search("@长2000").length + " 篇");
+
+        /* 「异名」：文件名 vs 所在文件夹名 */
+        ok("命令条里有「异名」按钮",
+            PRESETS.some((p) => p.token === "@异名"), PRESETS.map((p) => p.label).join(","));
+        ok("真实库里 768 篇全是「名字/名字.md」（@异名 为空、@同名 全中）",
+            index.search("@异名").length === 0 && index.search("@同名").length === index.items.length,
+            index.search("@异名").length + " / " + index.search("@同名").length);
+        /* 造两条假 item 直接验匹配逻辑（真库没有反例） */
+        const fakeGood = { dirName: "指针", name: "指针" };
+        const fakeBad = { dirName: "代码_c_c++", name: "指针" };
+        const fakeRoot = { dirName: "", name: "散篇" };
+        ok("matchFlags: 同名过 @异名、异名不过",
+            index.matchFlags(fakeGood, [{ type: "namesplit" }]) === false &&
+            index.matchFlags(fakeBad, [{ type: "namesplit" }]) === true,
+            "good/bad");
+        ok("matchFlags: 白名单根目录下的散篇也算异名",
+            index.matchFlags(fakeRoot, [{ type: "namesplit" }]) === true, "root");
+        ok("matchFlags: @同名 只要同名的那批",
+            index.matchFlags(fakeGood, [{ type: "namesame" }]) === true &&
+            index.matchFlags(fakeBad, [{ type: "namesame" }]) === false, "same");
+        const pq = index.parseQuery("@异名 @undone");
+        ok("@异名 与其它条件能 AND（手打）",
+            pq.flags.length === 1 && pq.states.length === 1 && pq.text.length === 0,
+            JSON.stringify(pq));
+
         // 第二行：默认关
         panel.input.value = "";
         panel.expandAll(true);

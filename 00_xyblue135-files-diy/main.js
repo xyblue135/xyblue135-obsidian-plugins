@@ -203,29 +203,21 @@ const STATUS_LABEL = { done: "完成", undone: "未完成", open: "公开", unop
 const FRESH_LABEL = { fresh: "可用", stale: "部分可用", old: "不可用" };
 
 /* 搜索框下面的常用命令：点一下填进输入框，再点一下取消。
- * 第一项就是「未完成」——每天最常干的事是找还没写完的那几篇。 */
+ * 第一项就是「未完成」——每天最常干的事是找还没写完的那几篇。
+ * 一键只看一项：点按钮会换掉其它 @ 条件（想组合就自己手打「@undone @缺元」），
+ * 所以这里每一项都必须是「一眼能看懂、单独看有意义」的体检项。 */
 const PRESETS = [
     { label: "未完成", token: "@undone", hint: "status: undone" },
     { label: "私密", token: "@unopen", hint: "visibility: unopen（树里整行 30% 透明度）" },
     { label: "缺元", token: "@缺元", hint: "AI_title / AI_tags / AI_technical_depth / AI_summary_short 缺任一项" },
     { label: "格式", token: "@格式", hint: "14 键里有值不合规（纯本地正则，不调用 AI）" },
-    { label: "需复核", token: "@过时", hint: "AI_freshness: 部分可用 + 不可用" },
-    { label: "空壳", token: "@空", hint: "token_count < 100" },
-    { label: "长篇", token: "@长2000", hint: "token_count >= 2000" },
+    { label: "需复核", token: "@过时", hint: "AI_freshness 是「部分可用 / 不可用」—— AI 判过时效，内容可能过时，得重新确认一遍" },
+    { label: "空壳", token: "@空", hint: "正文几乎没有内容：token_count < 100（建了壳还没写）" },
+    { label: "异名", token: "@异名", hint: "文件名 ≠ 所在文件夹名（库里约定是「名字/名字.md」，对不上多半是放错了）" },
 ];
 
-/* 同类条件互斥：已经写了 @done 再点「未完成」，要先把 @done 摘掉，
- * 否则两个 AND 起来恒为空集，看起来像「点了没反应」。 */
-const SLOT_PATTERNS = {
-    status: /^@(done|undone|todo|pending|ok|finish|un)$/i,
-    vis: /^@(open|unopen|private|priv|public|pub)$/i,
-    fresh: /^@(可用|部分可用|不可用|过时|旧|新)$/i,
-    size: /^@(空|短|长|长\d+)$/i,
-};
-function slotOfToken(token) {
-    for (const k of Object.keys(SLOT_PATTERNS)) if (SLOT_PATTERNS[k].test(token)) return k;
-    return null;
-}
+/* 按钮之间不再按「槽位」替换（见 applyPreset：点一下就把所有 @ 换掉），
+ * 所以这里不需要 SLOT_PATTERNS —— 手打的多个 @ 一律 AND，交给用户自己决定。 */
 
 /* frontmatter 的时间是 17 位 yyyyMMddHHmmssSSS 字符串（updated / AI_last_verified） */
 function parseStamp(v) {
@@ -615,13 +607,17 @@ class FilesDiyIndex {
             const vis = String(fm.visibility || "").replace(/^[🟢🔴🟡⚪]\s*/u, "").trim().toLowerCase();
             const mtime = (file.stat && file.stat.mtime) || 0;
             const depthRaw = String(fm.AI_technical_depth == null ? "" : fm.AI_technical_depth).trim();
+            /* 所在文件夹名：库里约定「名字/名字.md」，两者对不上多半是拖错了地方。 */
+            const dirRel = rel.indexOf("/") >= 0 ? rel.slice(0, rel.lastIndexOf("/")) : "";
+            const dirName = dirRel ? dirRel.slice(dirRel.lastIndexOf("/") + 1) : "";
             const item = {
                 file,
                 name,
                 nameLower: name.toLowerCase(),
                 path: file.path,
                 rel,
-                dirRel: rel.indexOf("/") >= 0 ? rel.slice(0, rel.lastIndexOf("/")) : "",
+                dirRel,
+                dirName,
                 title,
                 titles,
                 titleLower: String(titles.join(" ") || "").toLowerCase(),
@@ -673,6 +669,7 @@ class FilesDiyIndex {
      *   @深 @深50                  技术深度 >= 50（裸 @深 默认 40，p75 是 43）
      *   @长 @长2000                篇幅（token_count，裸 @长 默认 1500，p75 是 1799）
      *   @空 @短                    空壳（<100 字，全库 10 篇）/ 短文（<800 字）
+     *   @异名 @同名                 文件名 vs 所在文件夹名（库里约定「名字/名字.md」）
      *   ~深度 ~篇幅 ~时间 ~名称      覆盖相关度排序
      *
      * 多个条件之间是 AND，可与文本 token 混用。 */
@@ -713,6 +710,9 @@ class FilesDiyIndex {
                 if (v === "缺键" || v === "缺字段" || v === "nokey") { out.flags.push({ type: "nokey" }); continue; }
                 if (v === "空" || v === "empty" || v === "stub") { out.flags.push({ type: "size", max: 100 }); continue; }
                 if (v === "短" || v === "short") { out.flags.push({ type: "size", max: 800 }); continue; }
+                /* 结构体检：文件名与所在文件夹名一致（库里约定「名字/名字.md」） */
+                if (v === "异名" || v === "名不符" || v === "nomatch" || v === "mismatch") { out.flags.push({ type: "namesplit" }); continue; }
+                if (v === "同名" || v === "match") { out.flags.push({ type: "namesame" }); continue; }
                 if ((m = /^(?:深|deep)(\d+)$/.exec(v))) { out.flags.push({ type: "depth", min: +m[1] }); continue; }
                 if (v === "深" || v === "deep") { out.flags.push({ type: "depth", min: 40 }); continue; }
                 if ((m = /^(?:长|long)(\d+)$/.exec(v))) { out.flags.push({ type: "size", min: +m[1] }); continue; }
@@ -741,6 +741,10 @@ class FilesDiyIndex {
             } else if (f.type === "size") {
                 if (f.min != null && item.tokens < f.min) return false;
                 if (f.max != null && item.tokens > f.max) return false;
+            } else if (f.type === "namesplit") {
+                if (item.dirName && item.dirName === item.name) return false;
+            } else if (f.type === "namesame") {
+                if (!item.dirName || item.dirName !== item.name) return false;
             }
         }
         return true;
@@ -1202,7 +1206,7 @@ class FinderPanel {
             attr: {
                 placeholder: this.compact
                     ? "筛选目录树：拼音 / @undone / /分类"
-                    : "筛选目录树：标题 / 拼音首字母(fxdl) / @undone / @unopen / @过时 / @深40 / @长 / /分类 / #标签",
+                    : "筛选目录树：标题 / 拼音首字母(fxdl) / @undone / @unopen / @过时 / @深40 / @空 / @异名 / /分类 / #标签（多个条件用空格隔开即 AND）",
                 spellcheck: "false",
                 autocomplete: "off",
             },
@@ -1419,7 +1423,10 @@ class FinderPanel {
         for (const c of this.chips || []) c.el.toggleClass("is-on", toks.indexOf(c.token) >= 0);
     }
 
-    /* 点按钮 = 改输入框里的条件，和手打完全等价（不另开一套过滤逻辑） */
+    /* 点按钮 = 改输入框里的条件，和手打完全等价（不另开一套过滤逻辑）。
+     * 但按钮是「一次只看一项」：点「缺元」就把「未完成」换掉，而不是 AND 在一起
+     * （两个条件 AND 出来常常是空集，看着像没反应）。想组合就自己手打 @ 串。
+     * 手打的关键词、/分类、#标签 不动 —— 按钮只接管 @ 这一族。 */
     applyPreset(token) {
         if (!this.input) return;
         const cur = String(this.input.value || "").trim();
@@ -1428,8 +1435,7 @@ class FinderPanel {
         if (at >= 0) {
             toks.splice(at, 1);                       // 再点一次 = 取消
         } else {
-            const slot = slotOfToken(token);
-            if (slot) toks = toks.filter((t) => !SLOT_PATTERNS[slot].test(t));
+            toks = toks.filter((t) => t.charAt(0) !== "@");   // 换条件，不叠加
             toks.push(token);
         }
         this.input.value = toks.join(" ");
@@ -3193,7 +3199,6 @@ module.exports.FilesDiyIndex = FilesDiyIndex;
 module.exports.normalizeFreshness = normalizeFreshness;
 module.exports.FRESH_LABEL = FRESH_LABEL;
 module.exports.PRESETS = PRESETS;
-module.exports.slotOfToken = slotOfToken;
 /* 新建笔记相关的纯函数（测试直接验路径与模板文本） */
 module.exports.META_FIELDS = META_FIELDS;
 module.exports.stamp17 = stamp17;
