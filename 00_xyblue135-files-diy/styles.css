@@ -802,7 +802,9 @@
  * 插件不联网：左边是把「目录结构 + 提示词」拼好的可复制文本，
  * 右下角是「把 AI 的回答粘回来」的解析区。深浅主题都用 Obsidian 变量，不写死颜色。 */
 .qf-ai-modal {
-    width: min(720px, 92vw);
+    /* 左右两栏：左栏「和 AI 通信」、右栏「这篇笔记本身」。
+     * 720px 分两栏会挤成一团，所以放到 1000px；窄屏靠下面的 media query 塌成单列。 */
+    width: min(1000px, 94vw);
 }
 
 /* 兜底：窗口再矮也不能把「新建笔记」按钮挤出可视区，内容区自己滚 */
@@ -851,7 +853,7 @@
      * 底部按钮会被挤出模态，所以下限压到 110px，并给内容区兜一个滚动。 */
     /* 三步都排进去以后，预览框再高就会把第 2 / 3 步整体推到视口外，
      * 只留「大片只读文本 + 看不见的按钮」——这正是之前「不跟手」的观感来源。 */
-    height: clamp(96px, 20vh, 240px);
+    height: clamp(140px, 26vh, 300px);
     box-sizing: border-box;
     padding: 8px 10px;
     border: 1px solid var(--background-modifier-border);
@@ -868,7 +870,7 @@
 .qf-ai .qf-ai-answer {
     display: block;
     width: 100%;
-    height: clamp(46px, 7vh, 76px);
+    height: clamp(52px, 8vh, 88px);
     box-sizing: border-box;
     padding: 6px 8px;
     border: 1px solid var(--background-modifier-border);
@@ -935,7 +937,7 @@
 .qf-ai .qf-ai-body {
     display: block;
     width: 100%;
-    height: clamp(74px, 13vh, 160px);
+    height: clamp(150px, 30vh, 340px);
     box-sizing: border-box;
     padding: 8px 10px;
     border: 1px solid var(--background-modifier-border);
@@ -986,7 +988,64 @@
     margin-top: 10px;
 }
 
-/* ---------- 三步分区（复制 → 粘回 → 落盘） ----------
+/* ---------- 左右两栏，四步（1 复制 / 2 粘回 ｜ 3 名字 / 4 正文） ----------
+ * 左栏 = 和 AI 打交道，右栏 = 这篇笔记本身。中间一条竖线分开。
+ * DOM 顺序是 1→2→3→4，窄屏塌成单列时顺序不会错乱。 */
+.qf-ai .qf-ai-cols {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 0 20px;
+    align-items: stretch;
+}
+
+.qf-ai .qf-ai-col {
+    min-width: 0;
+}
+
+.qf-ai .qf-ai-col-right {
+    display: flex;
+    flex-direction: column;
+    padding-left: 20px;
+    border-left: 1px solid var(--background-modifier-border);
+}
+
+/* 右栏最后一步（4 正文）吃掉剩余高度：两栏等高、正文框底边贴着左栏底部，
+ * 不然右栏底下会空一大块，看着像「少了一步」。 */
+.qf-ai .qf-ai-col-right > .qf-ai-step:last-child {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+}
+
+.qf-ai .qf-ai-col-right > .qf-ai-step:last-child .qf-ai-body {
+    flex: 1 1 auto;
+    height: auto;
+    min-height: 150px;
+}
+
+/* 每栏第一个步骤不画上边框（那条线是对外的分隔，不是步骤之间） */
+.qf-ai .qf-ai-col > .qf-ai-step:first-child {
+    border-top: none;
+}
+
+/* 窄窗口（< 820px）塌成单列：撤掉竖线，右栏开头补一条横线 */
+@media (max-width: 820px) {
+    .qf-ai .qf-ai-cols {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 0;
+    }
+
+    .qf-ai .qf-ai-col-right {
+        padding-left: 0;
+        border-left: none;
+    }
+
+    .qf-ai .qf-ai-col-right > .qf-ai-step:first-child {
+        border-top: 1px solid var(--background-modifier-border);
+    }
+}
+
+/* ---------- 步骤分区（1 复制 → 2 粘回 ｜ 3 名字 → 4 正文） ----------
  * 每步一个标题行（序号 + 名字），步骤之间一条细线。
  * 之前所有控件平铺在一起，打开弹窗第一眼是一片只读文本，
  * 该点哪、往下还有没有按钮，全靠滚动碰运气。 */
@@ -1063,6 +1122,23 @@
     background: var(--background-primary);
 }
 
-.qf-ai .qf-ai-foot .qf-ai-btns {
-    margin-top: 8px;
+.qf-ai .qf-ai-foot-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+/* 摘要占满剩余宽度、单行截断：路径再长也不把按钮挤下去 */
+.qf-ai .qf-ai-foot-hint {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin-top: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.qf-ai .qf-ai-foot-btns {
+    flex: 0 0 auto;
+    margin-top: 0;
 }

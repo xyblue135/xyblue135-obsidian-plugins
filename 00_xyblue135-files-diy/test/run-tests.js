@@ -1439,25 +1439,39 @@ function textOf(el) {
             modal.statEl.textContent);
         ok("还没粘回答时「新建」按钮禁用", modal.openBtn.disabled === true);
 
-        /* 第一优先级必须是「直接把正文粘进来」：文章大多已经在别处写好了，
-         * 想的是「我把正文给你，你告诉我放哪」。把「从文件选 md」摆第一行，
-         * 等于强迫人先去磁盘上翻文件 —— 所以正文框要排在选项和复制条前面，
-         * 选文件只是正文框的另一种填法（旁边的小按钮）。 */
+        /* 布局：左右两栏、一共四步。左栏「和 AI 打交道」（1 复制 / 2 粘回），
+         * 右栏「这篇笔记本身」（3 名字 / 4 正文）。DOM 顺序仍是 1→2→3→4，
+         * 所以窄窗口塌成单列时不会变成 3,4,1,2。 */
+        const colsEl = modal.contentEl.children.filter((c) => c._cls && c._cls.has("qf-ai-cols"))[0];
+        const colL = colsEl && colsEl.children.filter((c) => c._cls && c._cls.has("qf-ai-col-left"))[0];
+        const colR = colsEl && colsEl.children.filter((c) => c._cls && c._cls.has("qf-ai-col-right"))[0];
+        const stepsIn = (col) => ((col && col.children) || []).filter((c) => c._cls && c._cls.has("qf-ai-step"));
+        const noOf = (step) => {
+            const head = ((step && step.children) || []).filter((c) => c._cls && c._cls.has("qf-ai-step-head"))[0];
+            const n = ((head && head.children) || []).filter((c) => c._cls && c._cls.has("qf-ai-step-no"))[0];
+            return n ? n.textContent : "?";
+        };
+        ok("弹窗是左右两栏（两列直接子节点）", !!colL && !!colR && colsEl.children.length === 2,
+            colsEl ? String(colsEl.children.length) : "没有 qf-ai-cols");
+        ok("左栏两步 = 1 复制提示词 / 2 粘回路径",
+            stepsIn(colL).map(noOf).join(",") === "1,2", stepsIn(colL).map(noOf).join(","));
+        ok("右栏两步 = 3 起名字 / 4 正文",
+            stepsIn(colR).map(noOf).join(",") === "3,4", stepsIn(colR).map(noOf).join(","));
+        /* 不只看序号，还要看控件真的落在那一步里（免得序号写着 3、控件却还在左栏） */
+        ok("复制按钮与只读预览在左栏第 1 步", modal.textEl.parent === stepsIn(colL)[0] &&
+            modal.copyBtn.parent.parent === stepsIn(colL)[0]);
+        ok("粘回路径框在左栏第 2 步", modal.answerEl.parent === stepsIn(colL)[1]);
+        ok("笔记名在右栏第 3 步", modal.nameEl.parent.parent === stepsIn(colR)[0]);
+        ok("正文框在右栏第 4 步", modal.bodyEl.parent === stepsIn(colR)[1]);
+
+        /* 正文的两种填法：直接粘（主用法），或框上方的小按钮「从文件选」 */
         ok("弹窗里有一个可以直接粘的正文档", !!modal.bodyEl && modal.bodyEl.tag === "textarea",
             modal.bodyEl && modal.bodyEl.tag);
-        const step1El = modal.contentEl.children.filter((c) => c._cls && c._cls.has("qf-ai-step"))[0];
-        const s1kids = (step1El && step1El.children) || [];
-        const idxOf = (el) => (el ? s1kids.indexOf(el) : -1);
-        const optEl = s1kids.filter((c) => c._cls && c._cls.has("qf-ai-opt"))[0];
-        const barEl = s1kids.filter((c) => c._cls && c._cls.has("qf-ai-btns-copy"))[0];
-        ok("正文档排在第 1 步最前面（→ 选项 → 复制条 → 预览，顺序递增）",
-            idxOf(modal.bodyEl) >= 0 && idxOf(modal.bodyEl) < idxOf(optEl) &&
-            idxOf(optEl) < idxOf(barEl) && idxOf(barEl) < idxOf(modal.textEl),
-            "body " + idxOf(modal.bodyEl) + " / opt " + idxOf(optEl) +
-            " / bar " + idxOf(barEl) + " / preview " + idxOf(modal.textEl));
-        ok("没选文件时只显示「从文件选」按钮，没有占一行的附件标签",
-            modal.clearBodyBtn.style.display === "none" &&
-            s1kids.filter((c) => c._cls && c._cls.has("qf-ai-file")).length === 0);
+        ok("「从文件选 / 清空」和字数统计挤在同一行工具条里（不单独占一行）",
+            !!modal.clearBodyBtn.parent && modal.clearBodyBtn.parent.hasClass("qf-ai-body-head") &&
+            modal.bodyStatEl.parent === modal.clearBodyBtn.parent,
+            modal.clearBodyBtn.parent && modal.clearBodyBtn.parent.hasClass("qf-ai-body-head"));
+        ok("没选文件时「清空」不占位", modal.clearBodyBtn.style.display === "none");
         ok("空正文时提示「只建空模板」", /只建一篇空模板/.test(modal.bodyStatEl.textContent),
             modal.bodyStatEl.textContent);
 
@@ -1891,13 +1905,18 @@ function textOf(el) {
             if (el.hasClass) {
                 if (el.hasClass("qf-ai-step")) flat.push("step");
                 if (el.hasClass("qf-ai-foot")) flat.push("foot");
+                if (el.hasClass("qf-ai-cols")) flat.push("cols");
+                if (el.hasClass("qf-ai-col-left")) flat.push("colL");
+                if (el.hasClass("qf-ai-col-right")) flat.push("colR");
                 if (el.hasClass("qf-ai-step-no")) flat.push("no:" + el.textContent);
             }
             (el.children || []).forEach(walk);
         })(modal.contentEl);
-        ok("弹窗分三步（1 复制 / 2 粘回 / 3 落盘）",
-            flat.filter((x) => x === "step").length === 2 && flat.filter((x) => x === "foot").length === 1 &&
-            flat.filter((x) => /^no:/.test(x)).join(",") === "no:1,no:2,no:3",
+        ok("弹窗分四步、左右两栏（1 复制 / 2 粘回 ｜ 3 名字 / 4 正文）",
+            flat.filter((x) => x === "step").length === 4 && flat.filter((x) => x === "foot").length === 1 &&
+            flat.filter((x) => x === "cols").length === 1 &&
+            flat.filter((x) => x === "colL").length === 1 && flat.filter((x) => x === "colR").length === 1 &&
+            flat.filter((x) => /^no:/.test(x)).join(",") === "no:1,no:2,no:3,no:4",
             flat.join(" "));
         let up = modal.openBtn && modal.openBtn.parent;
         let inFoot = false;
@@ -1905,7 +1924,16 @@ function textOf(el) {
             if (up.hasClass && up.hasClass("qf-ai-foot")) { inFoot = true; break; }
             up = up.parent;
         }
-        ok("落盘区在吸底容器里（预览再长也够得着「新建」）", inFoot);
+        ok("落盘按钮在吸底容器里（预览再长也够得着「新建」）", inFoot);
+        /* 吸底行左边那半截是「→ 目标目录」，右栏写名字时不用回头看左栏 */
+        ok("吸底行有目标目录摘要，还没路径时写明「先做左边两步」",
+            !!modal.footHintEl && /先做左边两步/.test(modal.footHintEl.textContent),
+            modal.footHintEl && modal.footHintEl.textContent);
+        modal.answerEl.value = "路径: " + ROOT + "/0_代码/代码_c_c++/基础知识";
+        modal.answerEl.dispatch("input", {});
+        ok("粘回路径后吸底摘要跟着变成目标目录",
+            /→ .*基础知识/.test(modal.footHintEl.textContent) &&
+            modal.footHintEl.hasClass("is-ok"), modal.footHintEl.textContent);
         ok("打开时不再把焦点丢进只读预览（之前会滚到 2 万字中间）",
             !modal.textEl._focused, String(modal.textEl._focused));
         ok("目录集合只算一次（回填时每敲一键不再重建 Set）",

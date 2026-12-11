@@ -2409,6 +2409,7 @@ class AiSuggestModal extends obsidian_1.Modal {
         this.answerEl = null;
         this.resultEl = null;
         this.openBtn = null;
+        this.footHintEl = null;       // 吸底行的「→ 目标目录」摘要
         this.bodyEl = null;           // 正文框（第一优先级：直接粘 md）
         this.bodyStatEl = null;
         this.clearBodyBtn = null;
@@ -2425,51 +2426,25 @@ class AiSuggestModal extends obsidian_1.Modal {
         contentEl.createEl("h3", { text: "新建笔记 · 让 AI 建议目录" });
         contentEl.createEl("p", {
             cls: "setting-item-description",
-            text: "插件不联网、不调模型。正文写好 md 就直接粘进下面第一个框（不粘也行，那就建空模板），" +
-                "然后 ① 复制「目录结构 + 提示词」去问网页版 AI ② 它回一行「路径: …」，粘回来 " +
-                "③ 起个名字，直接在那个目录落盘。",
+            text: "插件不联网、不调模型。左边是「和 AI 打交道」：复制提示词去问，再把 AI 回的那两行粘回来；" +
+                "右边是「这篇笔记本身」：起个名字，正文写好就直接粘 md（不粘也行，那就建空模板）。" +
+                "两栏填好，点底部「在这个目录新建笔记」即落盘。",
         });
 
-        /* ================= 第 1 步 =================
-         * 顺序按真实习惯走：多数时候文章已经在别处写好了，脑子里想的是
-         * 「我把正文给你，你告诉我放哪」—— 所以第一步就是能直接粘的大框。
-         * 「从文件选 md」只是这个框的另一种填法（选完把内容填进去），降级成旁边的小按钮：
-         * 以前它是第一行、还占着「文章（可选）」的位置，等于逼着人先去磁盘上翻文件。 */
-        const step1 = contentEl.createDiv({ cls: "qf-ai-step" });
+        /* ================= 左右两栏，一共四步 =================
+         * 左栏 = 和 AI 通信（① 复制 → ② 粘回路径），右栏 = 这篇笔记本身（③ 名字 → ④ 正文）。
+         * 以前四件事竖着排成一长条，打开就得往下滚才看得到名字和正文；
+         * 拆两栏后「问 AI」和「写这篇」互不干扰，也少滚一半。
+         * DOM 顺序仍是 1→2→3→4，所以窄窗口塌成单列时顺序天然正确（不会出现 3,4,1,2）。 */
+        const cols = contentEl.createDiv({ cls: "qf-ai-cols" });
+        const colL = cols.createDiv({ cls: "qf-ai-col qf-ai-col-left" });
+        const colR = cols.createDiv({ cls: "qf-ai-col qf-ai-col-right" });
+
+        /* ================= ① 复制提示词 + 结构 ================= */
+        const step1 = colL.createDiv({ cls: "qf-ai-step" });
         const head1 = step1.createDiv({ cls: "qf-ai-step-head" });
         head1.createSpan({ cls: "qf-ai-step-no", text: "1" });
-        head1.createSpan({ cls: "qf-ai-step-title", text: "粘正文 + 复制提示词，去问 AI" });
-
-        /* 正文（可选）—— 第一优先级 */
-        const bodyHead = step1.createDiv({ cls: "qf-ai-body-head" });
-        bodyHead.createSpan({ cls: "qf-ai-body-lab", text: "正文（可选）" });
-        bodyHead.createSpan({ cls: "qf-ai-body-hint", text: "直接粘 md" });
-        this.bodyStatEl = bodyHead.createSpan({ cls: "qf-ai-body-stat", text: "还没粘：只建一篇空模板" });
-        const pickFile = bodyHead.createEl("button", { cls: "qf-ai-body-pick", text: "从文件选" });
-        this.clearBodyBtn = bodyHead.createEl("button", { cls: "qf-ai-body-pick", text: "清空" });
-
-        this.bodyEl = step1.createEl("textarea", { cls: "qf-ai-body" });
-        this.bodyEl.spellcheck = false;
-        this.bodyEl.placeholder =
-            "把正文 md 粘进这里（Ctrl+V）。粘了就会一起复制给 AI，建笔记时也直接当正文；\n" +
-            "不粘也行 —— 那就只建一篇 14 键的空模板。";
-        this.bodyEl.addEventListener("input", () => this.onBodyInput());
-
-        /* 选文件 = 往上面那个框里填内容，所以「粘的」和「选的」走同一条路：
-         * 复制、落盘都不用分两种来源。原生 file input 藏起来，只留一个小按钮。 */
-        this.fileInput = step1.createEl("input", { cls: "qf-ai-file-input" });
-        this.fileInput.type = "file";
-        this.fileInput.accept = ".md,.markdown,.txt,text/markdown,text/plain";
-        pickFile.addEventListener("click", (e) => {
-            if (e && e.preventDefault) e.preventDefault();
-            if (this.fileInput && this.fileInput.click) this.fileInput.click();
-        });
-        this.clearBodyBtn.addEventListener("click", (e) => {
-            if (e && e.preventDefault) e.preventDefault();
-            if (this.fileInput) this.fileInput.value = "";
-            this.setArticle(null);
-        });
-        this.fileInput.addEventListener("change", () => this.readArticleFile());
+        head1.createSpan({ cls: "qf-ai-step-title", text: "复制提示词 + 结构，去问 AI" });
 
         /* 选项：结构里带不带已有文章名 */
         const optRow = step1.createDiv({ cls: "qf-ai-opt" });
@@ -2509,10 +2484,8 @@ class AiSuggestModal extends obsidian_1.Modal {
         /* 不抢焦点：这是只读预览，focus 它会把光标丢进 2 万字的中间，
          * 接着敲键毫无反应，这就是「点了不跟手」的来源之一。 */
 
-        this.setArticle(null);
-
-        /* ================= 第 2 步 ================= */
-        const step2 = contentEl.createDiv({ cls: "qf-ai-step" });
+        /* ================= ② 粘回 AI 的路径 ================= */
+        const step2 = colL.createDiv({ cls: "qf-ai-step" });
         const head2 = step2.createDiv({ cls: "qf-ai-step-head" });
         head2.createSpan({ cls: "qf-ai-step-no", text: "2" });
         head2.createSpan({ cls: "qf-ai-step-title", text: "把 AI 的「路径:」粘回来" });
@@ -2529,23 +2502,66 @@ class AiSuggestModal extends obsidian_1.Modal {
             else new obsidian_1.Notice("先粘回 AI 给出的路径");
         });
 
-        /* ================= 第 3 步（吸底） =================
-         * 不管预览区滚到哪，「起名 + 新建」始终在视口底部 ——
-         * 原来它排在整页最下面，预览一长就得滚动才能看见，像是「没这个按钮」。 */
-        const foot = contentEl.createDiv({ cls: "qf-ai-foot" });
-        const head3 = foot.createDiv({ cls: "qf-ai-step-head" });
+        /* ================= ③ 起名字（右栏） =================
+         * 名字贴在上面：正文粘进来时，H1 会自动填到这里，顺手就能改。 */
+        const step3 = colR.createDiv({ cls: "qf-ai-step" });
+        const head3 = step3.createDiv({ cls: "qf-ai-step-head" });
         head3.createSpan({ cls: "qf-ai-step-no", text: "3" });
-        head3.createSpan({ cls: "qf-ai-step-title", text: "起个名字，直接建" });
+        head3.createSpan({ cls: "qf-ai-step-title", text: "起个名字" });
 
-        const nameRow = foot.createDiv({ cls: "qf-ai-name" });
+        const nameRow = step3.createDiv({ cls: "qf-ai-name" });
         nameRow.createSpan({ cls: "qf-ai-name-lab", text: "笔记名" });
         this.nameEl = nameRow.createEl("input", { cls: "qf-ai-name-input", type: "text" });
-        this.nameEl.placeholder = "写完按回车，或点右边按钮";
+        this.nameEl.placeholder = "粘了正文会自动取 H1；写完按回车即建";
         this.nameEl.addEventListener("keydown", (e) => {
             if (e.key === "Enter") { e.preventDefault(); this.pick(); }
         });
 
-        const bar2 = foot.createDiv({ cls: "qf-ai-btns" });
+        /* ================= ④ 正文（右栏） =================
+         * 正文只有这一个入口：直接粘，或点「从文件选」让文件内容填进这个框。
+         * 选文件后内容会覆盖框里已有的东西（会 Notice 说一声），下游不再区分来源。 */
+        const step4 = colR.createDiv({ cls: "qf-ai-step" });
+        const head4 = step4.createDiv({ cls: "qf-ai-step-head" });
+        head4.createSpan({ cls: "qf-ai-step-no", text: "4" });
+        head4.createSpan({ cls: "qf-ai-step-title", text: "正文（可选）" });
+
+        const bodyHead = step4.createDiv({ cls: "qf-ai-body-head" });
+        bodyHead.createSpan({ cls: "qf-ai-body-hint", text: "直接粘 md" });
+        this.bodyStatEl = bodyHead.createSpan({ cls: "qf-ai-body-stat", text: "还没粘：只建一篇空模板" });
+        const pickFile = bodyHead.createEl("button", { cls: "qf-ai-body-pick", text: "从文件选" });
+        this.clearBodyBtn = bodyHead.createEl("button", { cls: "qf-ai-body-pick", text: "清空" });
+
+        this.bodyEl = step4.createEl("textarea", { cls: "qf-ai-body" });
+        this.bodyEl.spellcheck = false;
+        this.bodyEl.placeholder =
+            "把正文 md 粘进这里（Ctrl+V）。粘了就会一起复制给 AI，建笔记时也直接当正文；\n" +
+            "不粘也行 —— 那就只建一篇 14 键的空模板。";
+        this.bodyEl.addEventListener("input", () => this.onBodyInput());
+
+        /* 原生 file input 藏起来，只留一个小按钮 */
+        this.fileInput = step4.createEl("input", { cls: "qf-ai-file-input" });
+        this.fileInput.type = "file";
+        this.fileInput.accept = ".md,.markdown,.txt,text/markdown,text/plain";
+        pickFile.addEventListener("click", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            if (this.fileInput && this.fileInput.click) this.fileInput.click();
+        });
+        this.clearBodyBtn.addEventListener("click", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            if (this.fileInput) this.fileInput.value = "";
+            this.setArticle(null);
+        });
+        this.fileInput.addEventListener("change", () => this.readArticleFile());
+
+        this.setArticle(null);
+
+        /* ================= 吸底：目标目录 + 落盘按钮 =================
+         * 两栏都不短，按钮必须一直贴在视口底部；左边顺手把「要建到哪」再写一遍，
+         * 免得眼睛在右栏写名字时，还得回头找左栏那行结果。 */
+        const foot = contentEl.createDiv({ cls: "qf-ai-foot" });
+        const footRow = foot.createDiv({ cls: "qf-ai-foot-row" });
+        this.footHintEl = footRow.createDiv({ cls: "qf-ai-result qf-ai-foot-hint" });
+        const bar2 = footRow.createDiv({ cls: "qf-ai-btns qf-ai-foot-btns" });
         this.openBtn = bar2.createEl("button", { cls: "mod-cta", text: "在这个目录新建笔记" });
         this.openBtn.disabled = true;
         this.openBtn.addEventListener("click", (e) => {
@@ -2707,11 +2723,18 @@ class AiSuggestModal extends obsidian_1.Modal {
 
     previewAnswer() {
         const s = this.suggested();
-        if (!this.resultEl) return;
         if (!s) {
-            this.resultEl.setText("还没识别到路径。把 AI 的回答整段粘进来，或直接写一行「路径: 分类/子目录」。");
-            this.resultEl.removeClass("is-ok");
-            this.resultEl.removeClass("is-new");
+            if (this.resultEl) {
+                this.resultEl.setText("还没识别到路径。把 AI 的回答整段粘进来，或直接写一行「路径: 分类/子目录」。");
+                this.resultEl.removeClass("is-ok");
+                this.resultEl.removeClass("is-new");
+            }
+            /* 吸底那行的提示要跟着变：按钮为什么点不了，得写在按钮旁边 */
+            if (this.footHintEl) {
+                this.footHintEl.setText("先做左边两步：复制提示词去问 AI，再把「路径:」粘回来");
+                this.footHintEl.removeClass("is-ok");
+                this.footHintEl.removeClass("is-new");
+            }
             if (this.openBtn) this.openBtn.disabled = true;
             return;
         }
@@ -2726,6 +2749,13 @@ class AiSuggestModal extends obsidian_1.Modal {
         this.resultEl.removeClass("is-ok");
         this.resultEl.removeClass("is-new");
         this.resultEl.addClass(s.exists ? "is-ok" : "is-new");
+        /* 右栏写名字的时候眼睛不在左栏，所以落点再说一遍（短的，只到目录） */
+        if (this.footHintEl) {
+            this.footHintEl.setText("→ " + (s.rel || s.path) + (s.exists ? "" : "（新目录）"));
+            this.footHintEl.removeClass("is-ok");
+            this.footHintEl.removeClass("is-new");
+            this.footHintEl.addClass(s.exists ? "is-ok" : "is-new");
+        }
         if (this.openBtn) this.openBtn.disabled = false;
     }
 
@@ -2735,7 +2765,7 @@ class AiSuggestModal extends obsidian_1.Modal {
         const name = sanitizeNoteName(this.nameEl && this.nameEl.value);
         if (!name) {
             new obsidian_1.Notice("先写个笔记名");
-            if (this.resultEl) this.resultEl.setText("↑ 还差一个笔记名：在上面的输入框里写了再按回车。");
+            if (this.resultEl) this.resultEl.setText("↑ 还差一个笔记名：右栏「3 起个名字」那里写了再按回车。");
             if (this.nameEl && this.nameEl.focus) this.nameEl.focus();
             return;
         }
