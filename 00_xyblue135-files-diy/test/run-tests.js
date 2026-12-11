@@ -1439,6 +1439,61 @@ function textOf(el) {
             modal.statEl.textContent);
         ok("还没粘回答时「新建」按钮禁用", modal.openBtn.disabled === true);
 
+        /* 第一优先级必须是「直接把正文粘进来」：文章大多已经在别处写好了，
+         * 想的是「我把正文给你，你告诉我放哪」。把「从文件选 md」摆第一行，
+         * 等于强迫人先去磁盘上翻文件 —— 所以正文框要排在选项和复制条前面，
+         * 选文件只是正文框的另一种填法（旁边的小按钮）。 */
+        ok("弹窗里有一个可以直接粘的正文档", !!modal.bodyEl && modal.bodyEl.tag === "textarea",
+            modal.bodyEl && modal.bodyEl.tag);
+        const step1El = modal.contentEl.children.filter((c) => c._cls && c._cls.has("qf-ai-step"))[0];
+        const s1kids = (step1El && step1El.children) || [];
+        const idxOf = (el) => (el ? s1kids.indexOf(el) : -1);
+        const optEl = s1kids.filter((c) => c._cls && c._cls.has("qf-ai-opt"))[0];
+        const barEl = s1kids.filter((c) => c._cls && c._cls.has("qf-ai-btns-copy"))[0];
+        ok("正文档排在第 1 步最前面（→ 选项 → 复制条 → 预览，顺序递增）",
+            idxOf(modal.bodyEl) >= 0 && idxOf(modal.bodyEl) < idxOf(optEl) &&
+            idxOf(optEl) < idxOf(barEl) && idxOf(barEl) < idxOf(modal.textEl),
+            "body " + idxOf(modal.bodyEl) + " / opt " + idxOf(optEl) +
+            " / bar " + idxOf(barEl) + " / preview " + idxOf(modal.textEl));
+        ok("没选文件时只显示「从文件选」按钮，没有占一行的附件标签",
+            modal.clearBodyBtn.style.display === "none" &&
+            s1kids.filter((c) => c._cls && c._cls.has("qf-ai-file")).length === 0);
+        ok("空正文时提示「只建空模板」", /只建一篇空模板/.test(modal.bodyStatEl.textContent),
+            modal.bodyStatEl.textContent);
+
+        /* 粘正文：一条 input 事件就要接管字数、复制文本、按钮文案 */
+        modal.bodyEl.value = "正文第一段，没有标题。";
+        modal.bodyEl.dispatch("input", {});
+        ok("粘了正文就算有内容：复制文本尾部带上它",
+            modal.payload().indexOf("正文第一段，没有标题。") >= 0 && modal.payload().indexOf("【我的文章】") >= 0,
+            modal.payload().slice(-40));
+        ok("既没文件名、也没有 # 标题时，不写一行空的「文件名：」",
+            modal.payload().indexOf("文件名：") < 0,
+            modal.payload().slice(modal.payload().indexOf("【我的文章】"), modal.payload().indexOf("【我的文章】") + 40));
+        ok("复制按钮文案改成「+ 正文」", modal.copyBtn.textContent === "复制提示词 + 结构 + 正文",
+            modal.copyBtn.textContent);
+        ok("正文档上方实时报字数", /字$/.test(modal.bodyStatEl.textContent) && /1[0-9]/.test(modal.bodyStatEl.textContent),
+            modal.bodyStatEl.textContent);
+        ok("有正文时「清空」才出现", modal.clearBodyBtn.style.display !== "none");
+
+        /* 正文第一行是 `# 标题` 时顺手当笔记名：主用法就是「整篇粘进来」，
+         * 到第 3 步还要自己想名字属于多余的一步。 */
+        modal.bodyEl.value = "# 粘过来的一篇\r\n\r\n正文第一段。";
+        modal.bodyEl.dispatch("input", {});
+        ok("粘的正文带 # 标题时，笔记名自动填成标题", modal.nameEl.value === "粘过来的一篇", modal.nameEl.value);
+        ok("这时复制出去的「文件名：」就用这个标题",
+            modal.payload().indexOf("文件名：粘过来的一篇") >= 0,
+            modal.payload().slice(modal.payload().indexOf("【我的文章】")));
+        modal.nameEl.value = "自己写的名字";
+        ok("已经填了名字就不再被标题覆盖",
+            (modal.bodyEl.dispatch("input", {}), modal.nameEl.value === "自己写的名字"), modal.nameEl.value);
+
+        modal.clearBodyBtn.dispatch("click", { preventDefault() { } });
+        ok("清空后复制文本回到纯提示词 + 结构、按钮文案复原",
+            modal.payload().indexOf("【我的文章】") < 0 && modal.payload().indexOf("正文第一段。") < 0 &&
+            modal.copyBtn.textContent === "复制提示词 + 结构" && modal.article === null,
+            modal.copyBtn.textContent);
+
         /* 复制：拦一份到内存里看内容 */
         let copied = null;
         const bakNav = global.navigator;
@@ -1543,13 +1598,15 @@ function textOf(el) {
             JSON.stringify(written.slice(-40)));
         ok("模板笔记用 CRLF、以空行结尾", written.indexOf("\r\n") > 0 && /\r\n$/.test(written));
 
-        /* 附件：选一个 md，正文跟着复制走，也能直接当新笔记正文 */
+        /* 从文件选 = 往正文框里填内容（两条来源，同一条下游） */
         modal.nameEl.value = "";
         modal.setArticle({ name: "指针与数组.md", text: "# 指针与数组\n\n正文第一段。" });
+        ok("选了 md 后正文填进那个框（不是另一个平行来源）",
+            modal.bodyEl.value.indexOf("正文第一段。") >= 0, modal.bodyEl.value.slice(0, 20));
         ok("选了 md 后复制文本里带上正文",
             modal.payload().indexOf("【我的文章】文件名：指针与数组.md") >= 0 &&
             modal.payload().indexOf("正文第一段。") >= 0);
-        ok("复制按钮文案跟着变", modal.copyBtn.textContent === "复制提示词 + 结构 + 文章",
+        ok("复制按钮文案跟着变", modal.copyBtn.textContent === "复制提示词 + 结构 + 正文",
             modal.copyBtn.textContent);
         ok("笔记名默认取文件名（去掉 .md）", modal.nameEl.value === "指针与数组", modal.nameEl.value);
 
@@ -1568,6 +1625,17 @@ function textOf(el) {
             FilesDiyPlugin.NOTE_TEMPLATE_KEYS.every((k) => written.indexOf(k.split(":")[0] + ":") >= 0) &&
             /token_count: [1-9]/.test(written),
             (written.match(/token_count: \d+/) || ["无"])[0]);
+
+        /* 粘的正文同样要能一步落盘（这才是主用法：不经过任何文件选择） */
+        modal.bodyEl.value = "# 粘的标题\r\n\r\n粘的正文。";
+        modal.bodyEl.dispatch("input", {});
+        modal.nameEl.value = "粘贴落盘";
+        await modal.pick();
+        const pastedPath = writes2.filter((w) => w.startsWith("file:")).pop() || "";
+        ok("粘的正文也能直接建成笔记，正文完整写进去",
+            /\/粘贴落盘\/粘贴落盘\.md$/.test(pastedPath) && written.indexOf("粘的正文。") > 0 &&
+            written.indexOf("# 粘的标题") > 0,
+            pastedPath);
 
         modal.setArticle(null);
         ok("清除附件后复制文本回到只有提示词 + 结构",

@@ -2409,7 +2409,11 @@ class AiSuggestModal extends obsidian_1.Modal {
         this.answerEl = null;
         this.resultEl = null;
         this.openBtn = null;
-        this.article = null;          // { name, text } —— 选中的 md（可选）
+        this.bodyEl = null;           // 正文框（第一优先级：直接粘 md）
+        this.bodyStatEl = null;
+        this.clearBodyBtn = null;
+        this.bodyFrom = "";           // 正文来自哪个文件（粘的就没有文件名）
+        this.article = null;          // { name, text } —— 由 bodyEl 的内容派生
         this._dirsCache = null;       // indexDirs() 的缓存
     }
 
@@ -2421,18 +2425,51 @@ class AiSuggestModal extends obsidian_1.Modal {
         contentEl.createEl("h3", { text: "新建笔记 · 让 AI 建议目录" });
         contentEl.createEl("p", {
             cls: "setting-item-description",
-            text: "插件不联网、不调模型。三步：① 复制「目录结构 + 提示词」（可顺带带上文章）去问网页版 AI " +
-                "② 它回一行「路径: …」，粘回来 ③ 起个名字，直接在那个目录落盘。",
+            text: "插件不联网、不调模型。正文写好 md 就直接粘进下面第一个框（不粘也行，那就建空模板），" +
+                "然后 ① 复制「目录结构 + 提示词」去问网页版 AI ② 它回一行「路径: …」，粘回来 " +
+                "③ 起个名字，直接在那个目录落盘。",
         });
 
         /* ================= 第 1 步 =================
-         * 顺序按真实操作走：先决定带不带文章名 → 选文章 → 复制 → 再看预览。
-         * 以前「复制」按钮在预览下面、附件在按钮下面，顺序是倒的，
-         * 打开弹窗第一眼看到一大片只读文本，反而找不到该点哪里。 */
+         * 顺序按真实习惯走：多数时候文章已经在别处写好了，脑子里想的是
+         * 「我把正文给你，你告诉我放哪」—— 所以第一步就是能直接粘的大框。
+         * 「从文件选 md」只是这个框的另一种填法（选完把内容填进去），降级成旁边的小按钮：
+         * 以前它是第一行、还占着「文章（可选）」的位置，等于逼着人先去磁盘上翻文件。 */
         const step1 = contentEl.createDiv({ cls: "qf-ai-step" });
         const head1 = step1.createDiv({ cls: "qf-ai-step-head" });
         head1.createSpan({ cls: "qf-ai-step-no", text: "1" });
-        head1.createSpan({ cls: "qf-ai-step-title", text: "复制结构 + 提示词，去问 AI" });
+        head1.createSpan({ cls: "qf-ai-step-title", text: "粘正文 + 复制提示词，去问 AI" });
+
+        /* 正文（可选）—— 第一优先级 */
+        const bodyHead = step1.createDiv({ cls: "qf-ai-body-head" });
+        bodyHead.createSpan({ cls: "qf-ai-body-lab", text: "正文（可选）" });
+        bodyHead.createSpan({ cls: "qf-ai-body-hint", text: "直接粘 md" });
+        this.bodyStatEl = bodyHead.createSpan({ cls: "qf-ai-body-stat", text: "还没粘：只建一篇空模板" });
+        const pickFile = bodyHead.createEl("button", { cls: "qf-ai-body-pick", text: "从文件选" });
+        this.clearBodyBtn = bodyHead.createEl("button", { cls: "qf-ai-body-pick", text: "清空" });
+
+        this.bodyEl = step1.createEl("textarea", { cls: "qf-ai-body" });
+        this.bodyEl.spellcheck = false;
+        this.bodyEl.placeholder =
+            "把正文 md 粘进这里（Ctrl+V）。粘了就会一起复制给 AI，建笔记时也直接当正文；\n" +
+            "不粘也行 —— 那就只建一篇 14 键的空模板。";
+        this.bodyEl.addEventListener("input", () => this.onBodyInput());
+
+        /* 选文件 = 往上面那个框里填内容，所以「粘的」和「选的」走同一条路：
+         * 复制、落盘都不用分两种来源。原生 file input 藏起来，只留一个小按钮。 */
+        this.fileInput = step1.createEl("input", { cls: "qf-ai-file-input" });
+        this.fileInput.type = "file";
+        this.fileInput.accept = ".md,.markdown,.txt,text/markdown,text/plain";
+        pickFile.addEventListener("click", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            if (this.fileInput && this.fileInput.click) this.fileInput.click();
+        });
+        this.clearBodyBtn.addEventListener("click", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            if (this.fileInput) this.fileInput.value = "";
+            this.setArticle(null);
+        });
+        this.fileInput.addEventListener("change", () => this.readArticleFile());
 
         /* 选项：结构里带不带已有文章名 */
         const optRow = step1.createDiv({ cls: "qf-ai-opt" });
@@ -2452,29 +2489,7 @@ class AiSuggestModal extends obsidian_1.Modal {
             this.previewAnswer();
         });
 
-        /* 附件（可选）：选一个写好的 md，正文会一起复制过去，
-         * 也可以直接用它当新笔记的正文，省掉「建完再粘一遍」。
-         * 一次只收一个文件，多的请先合并。 */
-        const fileRow = step1.createDiv({ cls: "qf-ai-file" });
-        fileRow.createSpan({ cls: "qf-ai-name-lab", text: "文章（可选）" });
-        const pickFile = fileRow.createEl("button", { text: "选择 md" });
-        this.fileNameEl = fileRow.createSpan({ cls: "qf-ai-file-name", text: "没选（选了会一起复制正文）" });
-        this.clearFileBtn = fileRow.createEl("button", { cls: "qf-ai-file-clear", text: "清除" });
-        this.fileInput = fileRow.createEl("input", { cls: "qf-ai-file-input" });
-        this.fileInput.type = "file";
-        this.fileInput.accept = ".md,.markdown,.txt,text/markdown,text/plain";
-        pickFile.addEventListener("click", (e) => {
-            if (e && e.preventDefault) e.preventDefault();
-            if (this.fileInput && this.fileInput.click) this.fileInput.click();
-        });
-        this.clearFileBtn.addEventListener("click", (e) => {
-            if (e && e.preventDefault) e.preventDefault();
-            if (this.fileInput) this.fileInput.value = "";
-            this.setArticle(null);
-        });
-        this.fileInput.addEventListener("change", () => this.readArticleFile());
-
-        /* 复制条：两个按钮是这一步唯一的动作，单独一行、紧跟附件下面 */
+        /* 复制条：两个按钮是这一步唯一的动作，单独一行、紧跟选项下面 */
         const bar = step1.createDiv({ cls: "qf-ai-btns qf-ai-btns-copy" });
         const copy = bar.createEl("button", { cls: "mod-cta", text: "复制提示词 + 结构" });
         this.copyBtn = copy;
@@ -2554,11 +2569,11 @@ class AiSuggestModal extends obsidian_1.Modal {
                 "目录 " + this.prompt.folders + " 个 · " +
                 (this.withNotes ? "含 " + this.prompt.notes + " 篇文章名 · " : "不带文章名 · ") +
                 "全文 " + payload.length.toLocaleString("zh-CN") + " 字" +
-                (this.article ? " · 含文章 " + this.article.name : "")
+                (this.article ? " · 含正文" + (this.article.name ? "（" + this.article.name + "）" : "") : "")
             );
         }
         if (this.copyBtn) {
-            this.copyBtn.setText(this.article ? "复制提示词 + 结构 + 文章" : "复制提示词 + 结构");
+            this.copyBtn.setText(this.article ? "复制提示词 + 结构 + 正文" : "复制提示词 + 结构");
         }
         if (this.answerEl) {
             const tmpl = this.prompt.root ? this.prompt.root + "/分类/子目录" : "分类/子目录";
@@ -2566,28 +2581,59 @@ class AiSuggestModal extends obsidian_1.Modal {
         }
     }
 
-    /* 复制出去的整段：提示词 + 结构（+ 选中的文章正文） */
+    /* 复制出去的整段：提示词 + 结构（+ 正文，粘的或从文件选的都一样） */
     payload() {
         const base = this.prompt ? this.prompt.text : "";
         if (!this.article) return base;
-        return base + "\n\n【我的文章】文件名：" + this.article.name + "\n\n" +
+        /* 粘进来的正文没有文件名，就别硬写一行「文件名：」空着；
+         * 用户已经填了笔记名的话，顺手用它当标题告诉 AI 这是什么。 */
+        const name = String(this.article.name || "").trim() ||
+            sanitizeNoteName(this.nameEl && this.nameEl.value);
+        return base + (name ? "\n\n【我的文章】文件名：" + name : "\n\n【我的文章】") + "\n\n" +
             String(this.article.text || "").replace(/\r\n?/g, "\n").trim();
     }
 
+    /* 正文只有一个来源：bodyEl 那个框。选文件 = 把文件内容填进框里，
+     * 于是「粘的」和「选的」在后面复制、落盘两条路上没有区别。 */
     setArticle(a) {
         this.article = a || null;
-        if (this.fileNameEl) {
-            this.fileNameEl.setText(a
-                ? a.name + " · " + String(a.text || "").length.toLocaleString("zh-CN") + " 字"
-                : "没选（选了会一起复制正文）");
-        }
-        if (this.clearFileBtn) this.clearFileBtn.style.display = a ? "" : "none";
+        this.bodyFrom = a && a.name ? String(a.name) : "";
+        if (this.bodyEl) this.bodyEl.value = a ? String(a.text || "") : "";
         /* 笔记名默认就取文件名：省一次输入，也让「AI 建议的目录 + 这篇正文」一步到位 */
-        if (a && this.nameEl && !sanitizeNoteName(this.nameEl.value)) {
-            this.nameEl.value = a.name.replace(/\.(md|markdown|txt)$/i, "");
+        if (a && a.name && this.nameEl && !sanitizeNoteName(this.nameEl.value)) {
+            this.nameEl.value = String(a.name).replace(/\.(md|markdown|txt)$/i, "");
         }
+        this.syncBody();
         this.renderPrompt();
         this.previewAnswer();
+    }
+
+    /* 在框里敲/粘：文件名保持（若来自文件），字数与提示即时刷新 */
+    onBodyInput() {
+        const text = this.bodyEl ? String(this.bodyEl.value || "") : "";
+        if (!text.trim()) this.bodyFrom = "";
+        this.article = text.trim() ? { name: this.bodyFrom, text } : null;
+        /* 粘过来的文章正文第一行通常就是 `# 标题` —— 顺手拿来当笔记名，
+         * 省掉最后一步还要自己想个名字（用户自己已经填了就不动）。 */
+        if (this.bodyFrom === "" && this.nameEl && !sanitizeNoteName(this.nameEl.value)) {
+            const h1 = /^#[ \t]+(.+)$/m.exec(text.slice(0, 800));
+            if (h1) this.nameEl.value = sanitizeNoteName(h1[1]) || "";
+        }
+        this.syncBody();
+        this.renderPrompt();
+        this.previewAnswer();
+    }
+
+    /* 正文框上方那行小字：「还没粘」/「1,234 字」；空的时候「清空」也别占位 */
+    syncBody() {
+        const text = this.bodyEl ? String(this.bodyEl.value || "") : "";
+        const n = text.trim().length;
+        if (this.bodyStatEl) {
+            this.bodyStatEl.setText(!n
+                ? "还没粘：只建一篇空模板"
+                : (this.bodyFrom ? this.bodyFrom + " · " : "") + n.toLocaleString("zh-CN") + " 字");
+        }
+        if (this.clearBodyBtn) this.clearBodyBtn.style.display = n ? "" : "none";
     }
 
     readArticleFile() {
@@ -2597,7 +2643,13 @@ class AiSuggestModal extends obsidian_1.Modal {
             new obsidian_1.Notice("只收 .md / .markdown / .txt，一次一个文件");
             return;
         }
-        const done = (text) => this.setArticle({ name: String(f.name || "文章.md"), text: String(text || "") });
+        const done = (text) => {
+            /* 框里已经有粘好的内容时，选文件会把它覆盖掉 —— 说一声，别静默替换 */
+            if (this.bodyEl && String(this.bodyEl.value || "").trim()) {
+                new obsidian_1.Notice("已用「" + String(f.name || "文件") + "」替换正文框里原有的内容");
+            }
+            this.setArticle({ name: String(f.name || "文章.md"), text: String(text || "") });
+        };
         const fail = () => new obsidian_1.Notice("读不了这个文件，换个编码试试");
         try {
             if (typeof FileReader === "function") {
@@ -2669,7 +2721,7 @@ class AiSuggestModal extends obsidian_1.Modal {
             notes.push("按库里写法纠正：" + s.fixes.map((f) => f.from + " → " + f.to).join("，"));
         }
         if (s.isFile) notes.push("AI 给的是文件路径，已取它所在目录");
-        if (this.article) notes.push("正文用 " + this.article.name);
+        if (this.article) notes.push("正文用 " + (this.article.name || "粘贴的内容"));
         this.resultEl.setText("→ 目标目录：" + (s.rel || s.path) + "（" + notes.join("；") + "）");
         this.resultEl.removeClass("is-ok");
         this.resultEl.removeClass("is-new");
