@@ -166,11 +166,15 @@ class FakeMetadataCache {
 function makeEl() {
     const el = {
         children: [], _cls: new Set(), _text: "", style: {}, dataset: {}, attrs: {},
+        parent: null, _focused: false,
         /* scrollTop 是「滚动容器」的状态。真 DOM 里把容器清空会让高度归零、
          * scrollTop 被钳到 0 —— 这正是「点一下文件夹，树先弹回顶部」的元凶，
          * 替身必须照样钳，否则测不出这个 bug。 */
         scrollTop: 0,
         empty() { this.children.length = 0; this.scrollTop = 0; return this; },
+        /* focus 只记一笔：测「打开弹窗有没有把焦点丢进只读文本框」 */
+        focus() { this._focused = true; return this; },
+        blur() { this._focused = false; return this; },
         /* 布局替身：测试可以挂 global.__qf_rect(el) 来伪造几何，返回 {top,...}。
          * 不挂时一律返回全 0 —— 插件里对 rect 的调用都会退化成「不用滚动」。 */
         getBoundingClientRect() {
@@ -195,6 +199,7 @@ function makeEl() {
                 String(e.settings.cls).split(/\s+/).filter(Boolean).forEach((c) => e._cls.add(c));
             }
             if (e.settings.text != null) e._text = String(e.settings.text);
+            e.parent = this;                 // 测「这个按钮在哪个容器里」要看得到父节点
             this.children.push(e);
             return e;
         },
@@ -218,14 +223,19 @@ class Menu {
     constructor() { this.items = []; Menu.last = this; }
     addItem(cb) {
         const item = {
+            _title: "",
+            _disabled: false,
             setTitle(t) { item._title = t; return item; },
             setIcon() { return item; },
+            setDisabled(v) { item._disabled = !!v; return item; },
             onClick(fn) { item._fn = fn; return item; },
         };
         this.items.push(item);
         if (cb) cb(item);
         return this;
     }
+    /* 分隔线也占 item 位（_sep = true），测试按标题找项时要跳过 */
+    addSeparator() { this.items.push({ _sep: true, _disabled: false, _title: "" }); return this; }
     showAtMouseEvent() { }
     showAtPosition() { }
 }

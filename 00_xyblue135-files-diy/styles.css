@@ -93,17 +93,56 @@
 
 .qf-panel .qf-presets {
     display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 3px;
-    padding: 0 8px 3px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 9px;
+    padding: 3px 8px 8px;
     flex: 0 0 auto;
     border-bottom: none;
 }
 
-/* 第二排：最近打开。两排（条件 / 记录）是一个整体，只在这排下面画分隔线 */
+/* 一组 = 一行小标题 + 一排按钮。组和组之间靠 gap 拉开，再画一条极淡的线，
+ * 免得三组挤成一片（之前只有 3px 间距，看着像一整排按钮）。 */
+.qf-panel .qf-preset-group + .qf-preset-group {
+    padding-top: 9px;
+    border-top: 1px solid var(--background-modifier-border);
+}
+
+.qf-panel .qf-preset-head {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 0 0 3px 1px;
+    font-size: 10px;
+    line-height: 12px;
+    letter-spacing: 0.02em;
+    color: var(--text-faint);
+    user-select: none;
+}
+
+/* 标题前的小竖条：直角风格下代替圆点，起个视觉锚点的作用 */
+.qf-panel .qf-preset-head::before {
+    content: "";
+    width: 2px;
+    height: 9px;
+    background: var(--text-faint);
+    opacity: 0.55;
+}
+
+.qf-panel .qf-preset-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+/* 第三组：最近打开。整条命令区的收尾分隔线画在这里。
+ * 注意别继承上面的 column + stretch：只有一个小按钮，撑满整行会像个输入框。 */
 .qf-panel .qf-presets-recent {
-    padding: 0 8px 7px;
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 0;
+    padding: 9px 8px 7px;
+    border-top: 1px solid var(--background-modifier-border);
     border-bottom: 1px solid var(--background-modifier-border);
 }
 
@@ -744,6 +783,8 @@
 .qf-report .qf-report-line.is-empty .qf-report-tag { color: var(--text-warning, #b8860b); }
 .qf-report .qf-report-line.is-fail .qf-report-tag { color: var(--text-error); }
 .qf-report .qf-report-line.is-warn .qf-report-tag { color: var(--text-muted); }
+/* 未知键：不是「值写错」，是「多出来一个插件不认识的键」，用强调色区分 */
+.qf-report .qf-report-line.is-unknown .qf-report-tag { color: var(--text-accent); }
 
 .qf-report .qf-report-empty {
     margin-top: 12px;
@@ -779,8 +820,19 @@
     color: var(--text-muted);
 }
 
+.qf-ai .qf-ai-opt label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+}
+
 .qf-ai .qf-ai-opt input[type="checkbox"] {
+    flex: 0 0 auto;
+    width: 14px;
+    height: 14px;
     margin: 0;
+    accent-color: var(--interactive-accent);
 }
 
 .qf-ai .qf-ai-stat {
@@ -797,7 +849,9 @@
      * 「在这个目录新建笔记」挤出模态，用户得滚动才点得到。 */
     /* 高度随视口收缩：矮窗口（900×700）里再加上「文章 / 笔记名」两行后，
      * 底部按钮会被挤出模态，所以下限压到 110px，并给内容区兜一个滚动。 */
-    height: clamp(110px, 26vh, 300px);
+    /* 三步都排进去以后，预览框再高就会把第 2 / 3 步整体推到视口外，
+     * 只留「大片只读文本 + 看不见的按钮」——这正是之前「不跟手」的观感来源。 */
+    height: clamp(96px, 20vh, 240px);
     box-sizing: border-box;
     padding: 8px 10px;
     border: 1px solid var(--background-modifier-border);
@@ -897,4 +951,85 @@
     justify-content: flex-end;
     gap: 8px;
     margin-top: 10px;
+}
+
+/* ---------- 三步分区（复制 → 粘回 → 落盘） ----------
+ * 每步一个标题行（序号 + 名字），步骤之间一条细线。
+ * 之前所有控件平铺在一起，打开弹窗第一眼是一片只读文本，
+ * 该点哪、往下还有没有按钮，全靠滚动碰运气。 */
+.qf-ai .qf-ai-step {
+    padding: 10px 0 2px;
+}
+
+.qf-ai .qf-ai-step + .qf-ai-step {
+    border-top: 1px solid var(--background-modifier-border);
+}
+
+.qf-ai .qf-ai-step-head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin-bottom: 6px;
+}
+
+/* 序号方块：直角、accent 底 —— 一眼知道「现在在第几步」 */
+.qf-ai .qf-ai-step-no {
+    flex: 0 0 auto;
+    width: 16px;
+    height: 16px;
+    line-height: 16px;
+    text-align: center;
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+    background: var(--interactive-accent);
+    color: var(--text-on-accent);
+}
+
+.qf-ai .qf-ai-step-title {
+    font-size: 0.9em;
+    font-weight: 600;
+    color: var(--text-normal);
+}
+
+.qf-ai .qf-ai-step-btns {
+    display: flex;
+    gap: 6px;
+    margin-left: auto;
+}
+
+/* 复制条：贴着附件下面、左对齐（它属于「准备材料」，不是页面级动作） */
+.qf-ai .qf-ai-btns-copy {
+    justify-content: flex-start;
+    margin-top: 8px;
+}
+
+/* 第 2 步底部：解析结果占满，右边一个「复制目录路径」 */
+.qf-ai .qf-ai-answer-foot {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.qf-ai .qf-ai-answer-foot .qf-ai-result {
+    flex: 1 1 auto;
+}
+
+.qf-ai .qf-ai-answer-foot button {
+    flex: 0 0 auto;
+    margin-top: 4px;
+}
+
+/* 第 3 步吸底：预览区再长，「起名 + 新建」也始终在视口底部 */
+.qf-ai .qf-ai-foot {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    margin-top: 10px;
+    padding: 10px 0 2px;
+    border-top: 1px solid var(--background-modifier-border);
+    background: var(--background-primary);
+}
+
+.qf-ai .qf-ai-foot .qf-ai-btns {
+    margin-top: 8px;
 }

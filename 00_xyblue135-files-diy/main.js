@@ -208,18 +208,36 @@ const STATUS_LABEL = { done: "完成", undone: "未完成", open: "公开", unop
 const FRESH_LABEL = { fresh: "可用", stale: "部分可用", old: "不可用" };
 
 /* 搜索框下面的常用命令：点一下填进输入框，再点一下取消。
- * 第一项就是「未完成」——每天最常干的事是找还没写完的那几篇。
  * 一键只看一项：点按钮会换掉其它 @ 条件（想组合就自己手打「@undone @缺元」），
- * 所以这里每一项都必须是「一眼能看懂、单独看有意义」的体检项。 */
-const PRESETS = [
-    { label: "未完成", token: "@undone", hint: "status: undone" },
-    { label: "私密", token: "@unopen", hint: "visibility: unopen（树里整行 30% 透明度）" },
-    { label: "缺元", token: "@缺元", hint: "AI_title / AI_tags / AI_technical_depth / AI_summary_short 缺任一项" },
-    { label: "格式", token: "@格式", hint: "14 键里有值不合规（纯本地正则，不调用 AI）" },
-    { label: "需复核", token: "@过时", hint: "AI_freshness 是「部分可用 / 不可用」—— AI 判过时效，内容可能过时，得重新确认一遍" },
-    { label: "空壳", token: "@空", hint: "正文几乎没有内容：token_count < 100（建了壳还没写）" },
-    { label: "异名", token: "@异名", hint: "文件名 ≠ 所在文件夹名（库里约定是「名字/名字.md」，对不上多半是放错了）" },
+ * 所以这里每一项都必须是「一眼能看懂、单独看有意义」的体检项。
+ *
+ * 按「查什么」分成两组，每组一行小标题：
+ *   结构 —— 元数据本身对不对（缺失、键名、值、位置），跟正文无关；
+ *   内容 —— 文章写得怎么样、还准不准。
+ * 分组的用处：一眼看出「这批结果是在查元数据还是在查文章」，
+ * 也免得把「缺元」和「未完成」当成同一类东西加在一起。 */
+const PRESET_GROUPS = [
+    {
+        label: "文章结构判断",
+        items: [
+            { label: "缺元", token: "@缺元", hint: "AI_title / AI_tags / AI_technical_depth / AI_summary_short 缺任一项" },
+            { label: "键名错误", token: "@未知键", hint: "frontmatter 里有插件不认识的键（拼错最常见，如 visibilit / AI_tile）" },
+            { label: "内容校验", token: "@格式", hint: "元数据内容正则校验：14 键里有值不合规（纯本地正则，不调用 AI）" },
+            { label: "异名", token: "@异名", hint: "文件名 ≠ 所在文件夹名（库里约定是「名字/名字.md」，对不上多半是放错了）" },
+        ],
+    },
+    {
+        label: "文章内容判断",
+        items: [
+            { label: "未完成", token: "@undone", hint: "status: undone" },
+            { label: "内容过期需复核", token: "@过时", hint: "AI_freshness 是「部分可用 / 不可用」—— AI 判过时效，内容可能过时，得重新确认一遍" },
+            { label: "空壳", token: "@空", hint: "正文几乎没有内容：token_count < 50（约 90 字以内，建了壳还没写）" },
+        ],
+    },
 ];
+
+/* 扁平清单：测试、快捷键、外部引用都按这个看 */
+const PRESETS = PRESET_GROUPS.reduce((all, g) => all.concat(g.items), []);
 
 /* 按钮之间不再按「槽位」替换（见 applyPreset：点一下就把所有 @ 换掉），
  * 所以这里不需要 SLOT_PATTERNS —— 手打的多个 @ 一律 AND，交给用户自己决定。 */
@@ -481,10 +499,65 @@ const FORMAT_RULES = {
     },
 };
 
-/* frontmatter 对象 -> { missing, empty, fail, warn } */
+/* 14 键之外还认得这些：Obsidian 自带 / 已知的历史键。
+ * 前四个是 Obsidian 自己的 frontmatter 字段；后两个是 char-count-updater 时期留下的，
+ * 已经不清了，但备份里可能还有，报出来纯属噪音。 */
+const KNOWN_EXTRA_KEYS = ["tags", "aliases", "cssclasses", "publish", "permalink", "created", "char_count"];
+
+/* 编辑距离（带上限，超了直接返回 cap+1）：只用来看「这个键跟哪个已知键长得像」 */
+function editDistance(a, b, cap) {
+    const n = a.length, m = b.length;
+    if (Math.abs(n - m) > cap) return cap + 1;
+    let prev = new Array(m + 1);
+    let cur = new Array(m + 1);
+    for (let j = 0; j <= m; j++) prev[j] = j;
+    for (let i = 1; i <= n; i++) {
+        cur[0] = i;
+        let best = cur[0];
+        for (let j = 1; j <= m; j++) {
+            const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+            cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost);
+            if (cur[j] < best) best = cur[j];
+        }
+        if (best > cap) return cap + 1;
+        const t = prev; prev = cur; cur = t;
+    }
+    return prev[m];
+}
+
+/* 反向扫描 frontmatter：插件不认识的键。
+ * 为什么必须有这个：正向只校验 14 个键，把 status 写成 statu 时，
+ * 报告只会说「缺键 status」，永远不会告诉你多出来一个 statu；
+ * 更糟的是「status: done + statu: undone」这种，正向检查完全通过，错误静默留着。
+ * near = 最像的已知键（编辑距离 ≤2），用来提示「是不是拼错了」。 */
+function unknownKeys(fm) {
+    const src = fm || {};
+    const known = FORMAT_KEYS.concat(KNOWN_EXTRA_KEYS);
+    const knownLower = known.map((k) => k.toLowerCase());
+    const out = [];
+    for (const raw of Object.keys(src)) {
+        const key = String(raw == null ? "" : raw).trim();
+        if (!key || known.indexOf(key) >= 0) continue;
+        const lower = key.toLowerCase();
+        let near = known[knownLower.indexOf(lower)] || "";
+        if (!near) {
+            let best = "";
+            let bestD = 3;                      // 3 = 「最多差两个字符」：再远就不像手误了
+            for (let i = 0; i < knownLower.length; i++) {
+                const d = editDistance(lower, knownLower[i], 2);
+                if (d < bestD) { bestD = d; best = known[i]; }
+            }
+            near = best;
+        }
+        out.push({ key, near });
+    }
+    return out;
+}
+
+/* frontmatter 对象 -> { missing, empty, fail, warn, unknown } */
 function formatIssues(fm) {
     const src = fm || {};
-    const out = { missing: [], empty: [], fail: [], warn: [] };
+    const out = { missing: [], empty: [], fail: [], warn: [], unknown: unknownKeys(src) };
     for (const key of FORMAT_KEYS) {
         if (!Object.prototype.hasOwnProperty.call(src, key)) {
             out.missing.push(key);
@@ -686,8 +759,9 @@ class FilesDiyIndex {
      *   @过时 @旧 @新              时效（AI_freshness 三档）
      *   @深 @深50                  技术深度 >= 50（裸 @深 默认 40，p75 是 43）
      *   @长 @长2000                篇幅（token_count，裸 @长 默认 1500，p75 是 1799）
-     *   @空 @短                    空壳（<100 字，全库 10 篇）/ 短文（<800 字）
+     *   @空 @短                    空壳（<50 字，新建后没动过的壳）/ 短文（<800 字）
      *   @异名 @同名                 文件名 vs 所在文件夹名（库里约定「名字/名字.md」）
+     *   @未知键 @键名错误            frontmatter 里有插件不认的键（拼错、外来模板）
      *   @最近                      面板里最近点开过的（本地记录，最多 40 篇，按打开时间倒序）
      *   ~深度 ~篇幅 ~时间 ~名称      覆盖相关度排序
      *
@@ -727,7 +801,11 @@ class FilesDiyIndex {
                  * @缺键 = 键不存在或值为空（模板没补齐的笔记） */
                 if (v === "格式" || v === "格式错" || v === "badformat" || v === "违规") { out.flags.push({ type: "badformat" }); continue; }
                 if (v === "缺键" || v === "缺字段" || v === "nokey") { out.flags.push({ type: "nokey" }); continue; }
-                if (v === "空" || v === "empty" || v === "stub") { out.flags.push({ type: "size", max: 100 }); continue; }
+                /* 键名写错（statu / visibilit / AI_tile）：正向校验只能报「缺了某某」，
+                 * 这个条件反过来查「多出来什么」，两者互补 */
+                if (v === "未知键" || v === "键名错误" || v === "键名" || v === "错键" ||
+                    v === "unknown" || v === "badkey") { out.flags.push({ type: "unknownkey" }); continue; }
+                if (v === "空" || v === "empty" || v === "stub") { out.flags.push({ type: "size", max: 50 }); continue; }
                 if (v === "短" || v === "short") { out.flags.push({ type: "size", max: 800 }); continue; }
                 /* 结构体检：文件名与所在文件夹名一致（库里约定「名字/名字.md」） */
                 if (v === "异名" || v === "名不符" || v === "nomatch" || v === "mismatch") { out.flags.push({ type: "namesplit" }); continue; }
@@ -759,6 +837,8 @@ class FilesDiyIndex {
                 if (!item.format || !item.format.fail.length) return false;
             } else if (f.type === "nokey") {
                 if (!item.format || !(item.format.missing.length || item.format.empty.length)) return false;
+            } else if (f.type === "unknownkey") {
+                if (!item.format || !(item.format.unknown && item.format.unknown.length)) return false;
             } else if (f.type === "depth") {
                 if (item.depth == null || item.depth < f.min) return false;
             } else if (f.type === "size") {
@@ -1240,7 +1320,7 @@ class FinderPanel {
             attr: {
                 placeholder: this.compact
                     ? "筛选目录树：拼音 / @undone / /分类"
-                    : "筛选目录树：标题 / 拼音首字母(fxdl) / @undone / @unopen / @过时 / @深40 / @空 / @异名 / @最近 / /分类 / #标签（多个条件用空格隔开即 AND）",
+                    : "筛选目录树：标题 / 拼音首字母(fxdl) / @undone / @unopen / @过时 / @空 / @异名 / @未知键 / @最近 / /分类 / #标签（多个条件用空格隔开即 AND）",
                 spellcheck: "false",
                 autocomplete: "off",
             },
@@ -1255,9 +1335,9 @@ class FinderPanel {
         this.iconBtn(tools, "chevrons-up", "全部折叠", () => this.expandAll(false));
 
         /* 常用命令条：把最高频的几个 @ 条件做成按钮，省得记语法 */
+        /* 常用命令：按「结构 / 内容」分两组，每组一行小标题（真正的分组在 renderPresets 里建） */
         this.presetsEl = root.createDiv({ cls: "qf-presets" });
-        /* 第二排只有「最近打开」。它不是体检条件，而是「我这几天在翻什么」，
-         * 和上面那排（未完成 / 缺元 / 格式）不是一类，单开一行。 */
+        /* 第三组只有「最近打开」。它不是体检条件，而是「我这几天在翻什么」。 */
         this.recentEl = root.createDiv({ cls: "qf-presets qf-presets-recent" });
         this.renderPresets();
 
@@ -1270,6 +1350,14 @@ class FinderPanel {
         this.hitbarEl = root.createDiv({ cls: "qf-hitbar is-hidden" });
 
         this.body = root.createDiv({ cls: "qf-body" });
+        /* 空白区域右键：只有「让 AI 建议目录」成立 —— 新建笔记得落在某个目录里，
+         * 删除目录 / 复制文章都要指向具体节点。其余项照样列出来但置灰，
+         * 菜单结构与右键目录时一致，免得以为「这里少了几个功能」。 */
+        this.body.addEventListener("contextmenu", (e) => {
+            const t = e && e.target;
+            if (t && typeof t.closest === "function" && t.closest(".qf-row, .qf-tail")) return;
+            this.blankMenu(e);
+        });
 
         this.render();
 
@@ -1441,9 +1529,14 @@ class FinderPanel {
         if (!box) return;
         box.empty();
         this.chips = [];
-        for (const p of PRESETS) this.addChip(box, p.label, p.token, p.hint);
+        for (const g of PRESET_GROUPS) {
+            const group = box.createDiv({ cls: "qf-preset-group" });
+            group.createDiv({ cls: "qf-preset-head", text: g.label });
+            const row = group.createDiv({ cls: "qf-preset-row" });
+            for (const p of g.items) this.addChip(row, p.label, p.token, p.hint);
+        }
 
-        /* 第二排：最近打开。文案带条数，一眼知道记录里有多少（设了上限 40）。 */
+        /* 第三组：最近打开。文案带条数，一眼知道记录里有多少（设了上限 40）。 */
         if (this.recentEl) {
             this.recentEl.empty();
             this.recentChip = this.addChip(
@@ -1843,6 +1936,22 @@ class FinderPanel {
         menu.showAtMouseEvent(e);
     }
 
+    /* 空白处右键。刻意保留灰掉的项：菜单形状和右键目录一样，
+     * 灰 = 「这件事需要先点中一个目录 / 一篇笔记」，不是「不支持」。 */
+    blankMenu(e) {
+        if (e && e.preventDefault) e.preventDefault();
+        const menu = new obsidian_1.Menu();
+        menu.addItem((i) => i.setTitle("新建笔记").setIcon("file-plus").setDisabled(true));
+        menu.addItem((i) => i.setTitle("新建笔记 · 让 AI 建议目录").setIcon("sparkles")
+            .onClick(() => this.openAiSuggest()));
+        menu.addItem((i) => i.setTitle("删除目录").setIcon("trash-2").setDisabled(true));
+        menu.addSeparator();
+        menu.addItem((i) => i.setTitle("复制文章（含元数据）").setIcon("copy").setDisabled(true));
+        menu.addItem((i) => i.setTitle("复制文章（不含元数据）").setIcon("copy").setDisabled(true));
+        menu.showAtMouseEvent(e);
+        return menu;
+    }
+
     /* 收口行：目录组末尾的一条细线，从该目录的箭头中线往右拉到面板边缘，
      * 和贯穿下来的竖线拼成「└」。只占 9px 高，且不进 this.rows ——
      * 键盘上下选择、is-active 高亮都不会停在它上面。 */
@@ -2154,7 +2263,55 @@ class FinderPanel {
             .onClick(() => this.openAiSuggest()));
         menu.addItem((i) => i.setTitle("删除笔记").setIcon("trash-2")
             .onClick(() => this.confirmDeleteNote(item)));
+        /* 复制出来喂给 AI 用：写「未完成」和「需复核」的文章时，最常见的下一步
+         * 就是把它整篇贴进网页版 AI。含元数据 = 让 AI 看到 status / 标签 / 摘要，
+         * 更能判断该补什么；不含 = 只给正文，省 token、也避免 AI 被旧摘要带偏。 */
+        menu.addSeparator();
+        menu.addItem((i) => i.setTitle("复制文章（含元数据）").setIcon("copy")
+            .onClick(() => this.copyArticle(item, true)));
+        menu.addItem((i) => i.setTitle("复制文章（不含元数据）").setIcon("copy")
+            .onClick(() => this.copyArticle(item, false)));
         menu.showAtMouseEvent(e);
+    }
+
+    /* 复制整篇 / 只复制正文。含元数据 = 文件原文（frontmatter + 正文）；
+     * 不含 = 去掉 frontmatter 的正文。两种都把 CRLF 归一成 LF：
+     * 粘到网页输入框里带 \r 只会多出看不见的空行。 */
+    copyArticle(item, withMeta) {
+        const file = item && item.file;
+        const vault = this.app && this.app.vault;
+        if (!file || !vault || typeof vault.read !== "function") {
+            new obsidian_1.Notice("读不到这个文件");
+            return;
+        }
+        const name = item.name;
+        Promise.resolve(vault.read(file)).then((text) => {
+            const raw = String(text == null ? "" : text);
+            const out = (withMeta ? raw : splitFrontmatter(raw).body)
+                .replace(/\r\n?/g, "\n").trim();
+            if (!out) {
+                new obsidian_1.Notice(withMeta ? "这篇是空的" : "这篇只有元数据，没有正文");
+                return;
+            }
+            this.copyText(out, (withMeta ? "已复制「" + name + "」（含元数据）" : "已复制「" + name + "」正文（不含元数据）")
+                + " · " + out.length.toLocaleString("zh-CN") + " 字");
+        }).catch(() => new obsidian_1.Notice("读不了这个文件"));
+    }
+
+    /* 面板内统一的「复制到剪贴板」：navigator.clipboard 可能不存在（老版本 / 权限被拒），
+     * 那种情况下要明确说失败，别静默什么都没发生。 */
+    copyText(text, msg) {
+        const s = String(text == null ? "" : text);
+        const done = (ok) => new obsidian_1.Notice(ok ? (msg || "已复制") : "复制失败，请手动全选复制");
+        try {
+            if (typeof navigator !== "undefined" && navigator && navigator.clipboard && navigator.clipboard.writeText) {
+                const p = navigator.clipboard.writeText(s);
+                if (p && typeof p.then === "function") p.then(() => done(true), () => done(false));
+                else done(true);
+                return;
+            }
+        } catch (e) { }
+        done(false);
     }
 
     /* 一篇笔记的「载体」：库里是 分类/文章名/文章名.md + 同目录 fu_jian/。
@@ -2253,6 +2410,7 @@ class AiSuggestModal extends obsidian_1.Modal {
         this.resultEl = null;
         this.openBtn = null;
         this.article = null;          // { name, text } —— 选中的 md（可选）
+        this._dirsCache = null;       // indexDirs() 的缓存
     }
 
     onOpen() {
@@ -2263,18 +2421,27 @@ class AiSuggestModal extends obsidian_1.Modal {
         contentEl.createEl("h3", { text: "新建笔记 · 让 AI 建议目录" });
         contentEl.createEl("p", {
             cls: "setting-item-description",
-            text: "插件不联网、不调模型。这里只生成一段「我的目录结构 + 提示词」：复制后贴到网页版 AI，" +
-                "把写好的文章也发过去；它回一行「路径: …」，粘到下面就能直接在那个目录新建。",
+            text: "插件不联网、不调模型。三步：① 复制「目录结构 + 提示词」（可顺带带上文章）去问网页版 AI " +
+                "② 它回一行「路径: …」，粘回来 ③ 起个名字，直接在那个目录落盘。",
         });
 
+        /* ================= 第 1 步 =================
+         * 顺序按真实操作走：先决定带不带文章名 → 选文章 → 复制 → 再看预览。
+         * 以前「复制」按钮在预览下面、附件在按钮下面，顺序是倒的，
+         * 打开弹窗第一眼看到一大片只读文本，反而找不到该点哪里。 */
+        const step1 = contentEl.createDiv({ cls: "qf-ai-step" });
+        const head1 = step1.createDiv({ cls: "qf-ai-step-head" });
+        head1.createSpan({ cls: "qf-ai-step-no", text: "1" });
+        head1.createSpan({ cls: "qf-ai-step-title", text: "复制结构 + 提示词，去问 AI" });
+
         /* 选项：结构里带不带已有文章名 */
-        const optRow = contentEl.createDiv({ cls: "qf-ai-opt" });
+        const optRow = step1.createDiv({ cls: "qf-ai-opt" });
         const lab = optRow.createEl("label");
         const cb = lab.createEl("input");
         cb.type = "checkbox";
         cb.checked = this.withNotes;
         this.notesCb = cb;
-        lab.createSpan({ text: " 复制时带上已有文章名（判断更准，但更费 token；默认关）" });
+        lab.createSpan({ text: " 带上已有文章名（判断更准、更费 token；默认关）" });
         cb.addEventListener("change", () => {
             this.withNotes = !!cb.checked;
             try {
@@ -2285,31 +2452,13 @@ class AiSuggestModal extends obsidian_1.Modal {
             this.previewAnswer();
         });
 
-        this.statEl = contentEl.createDiv({ cls: "qf-ai-stat" });
-        this.textEl = contentEl.createEl("textarea", { cls: "qf-ai-text" });
-        this.textEl.readOnly = true;
-        this.textEl.spellcheck = false;
-
-        const bar = contentEl.createDiv({ cls: "qf-ai-btns" });
-        const copy = bar.createEl("button", { cls: "mod-cta", text: "复制提示词 + 结构" });
-        this.copyBtn = copy;
-        copy.addEventListener("click", (e) => {
-            if (e && e.preventDefault) e.preventDefault();
-            this.copy(this.payload());
-        });
-        const copyTree = bar.createEl("button", { text: "只复制目录结构" });
-        this.copyTreeBtn = copyTree;
-        copyTree.addEventListener("click", () => this.copy(this.prompt.tree, "目录结构已复制"));
-        const close = bar.createEl("button", { text: "关闭" });
-        close.addEventListener("click", () => this.close());
-
         /* 附件（可选）：选一个写好的 md，正文会一起复制过去，
          * 也可以直接用它当新笔记的正文，省掉「建完再粘一遍」。
          * 一次只收一个文件，多的请先合并。 */
-        const fileRow = contentEl.createDiv({ cls: "qf-ai-file" });
+        const fileRow = step1.createDiv({ cls: "qf-ai-file" });
         fileRow.createSpan({ cls: "qf-ai-name-lab", text: "文章（可选）" });
-        const pickFile = fileRow.createEl("button", { text: "选择 md 文件" });
-        this.fileNameEl = fileRow.createSpan({ cls: "qf-ai-file-name", text: "没选（选了就把正文一起复制、并能直接拿来建笔记）" });
+        const pickFile = fileRow.createEl("button", { text: "选择 md" });
+        this.fileNameEl = fileRow.createSpan({ cls: "qf-ai-file-name", text: "没选（选了会一起复制正文）" });
         this.clearFileBtn = fileRow.createEl("button", { cls: "qf-ai-file-clear", text: "清除" });
         this.fileInput = fileRow.createEl("input", { cls: "qf-ai-file-input" });
         this.fileInput.type = "file";
@@ -2324,18 +2473,56 @@ class AiSuggestModal extends obsidian_1.Modal {
             this.setArticle(null);
         });
         this.fileInput.addEventListener("change", () => this.readArticleFile());
+
+        /* 复制条：两个按钮是这一步唯一的动作，单独一行、紧跟附件下面 */
+        const bar = step1.createDiv({ cls: "qf-ai-btns qf-ai-btns-copy" });
+        const copy = bar.createEl("button", { cls: "mod-cta", text: "复制提示词 + 结构" });
+        this.copyBtn = copy;
+        copy.addEventListener("click", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            this.copy(this.payload());
+        });
+        const copyTree = bar.createEl("button", { text: "只复制目录结构" });
+        this.copyTreeBtn = copyTree;
+        copyTree.addEventListener("click", () =>
+            this.copy(this.prompt ? this.prompt.tree : "", "目录结构已复制"));
+
+        this.statEl = step1.createDiv({ cls: "qf-ai-stat" });
+        this.textEl = step1.createEl("textarea", { cls: "qf-ai-text" });
+        this.textEl.readOnly = true;
+        this.textEl.spellcheck = false;
+        /* 不抢焦点：这是只读预览，focus 它会把光标丢进 2 万字的中间，
+         * 接着敲键毫无反应，这就是「点了不跟手」的来源之一。 */
+
         this.setArticle(null);
 
-        /* 回填：把 AI 的回答整段粘进来就行，解析器只认「路径:」那一行 */
-        contentEl.createEl("h4", { text: "把 AI 的回答粘回来" });
-        this.answerEl = contentEl.createEl("textarea", { cls: "qf-ai-answer" });
-        this.answerEl.addEventListener("input", () => this.previewAnswer());
-        this.resultEl = contentEl.createDiv({ cls: "qf-ai-result" });
+        /* ================= 第 2 步 ================= */
+        const step2 = contentEl.createDiv({ cls: "qf-ai-step" });
+        const head2 = step2.createDiv({ cls: "qf-ai-step-head" });
+        head2.createSpan({ cls: "qf-ai-step-no", text: "2" });
+        head2.createSpan({ cls: "qf-ai-step-title", text: "把 AI 的「路径:」粘回来" });
 
-        /* 笔记名：在这一步直接写完，一次就落盘。
-         * 以前这里点完只是把面板顶部的新建条展开，还得再回去起名 ——
-         * 面板折叠着或滚在下面时，看起来就是「点了没反应」。 */
-        const nameRow = contentEl.createDiv({ cls: "qf-ai-name" });
+        /* 回填：把 AI 的回答整段粘进来就行，解析器只认「路径:」那一行 */
+        this.answerEl = step2.createEl("textarea", { cls: "qf-ai-answer" });
+        this.answerEl.addEventListener("input", () => this.previewAnswer());
+        const answerRow = step2.createDiv({ cls: "qf-ai-answer-foot" });
+        this.resultEl = answerRow.createDiv({ cls: "qf-ai-result" });
+        this.copyDirBtn = answerRow.createEl("button", { text: "复制目录路径" });
+        this.copyDirBtn.addEventListener("click", () => {
+            const s = this.suggested();
+            if (s) this.copy(s.path, "目录路径已复制");
+            else new obsidian_1.Notice("先粘回 AI 给出的路径");
+        });
+
+        /* ================= 第 3 步（吸底） =================
+         * 不管预览区滚到哪，「起名 + 新建」始终在视口底部 ——
+         * 原来它排在整页最下面，预览一长就得滚动才能看见，像是「没这个按钮」。 */
+        const foot = contentEl.createDiv({ cls: "qf-ai-foot" });
+        const head3 = foot.createDiv({ cls: "qf-ai-step-head" });
+        head3.createSpan({ cls: "qf-ai-step-no", text: "3" });
+        head3.createSpan({ cls: "qf-ai-step-title", text: "起个名字，直接建" });
+
+        const nameRow = foot.createDiv({ cls: "qf-ai-name" });
         nameRow.createSpan({ cls: "qf-ai-name-lab", text: "笔记名" });
         this.nameEl = nameRow.createEl("input", { cls: "qf-ai-name-input", type: "text" });
         this.nameEl.placeholder = "写完按回车，或点右边按钮";
@@ -2343,23 +2530,18 @@ class AiSuggestModal extends obsidian_1.Modal {
             if (e.key === "Enter") { e.preventDefault(); this.pick(); }
         });
 
-        const bar2 = contentEl.createDiv({ cls: "qf-ai-btns" });
+        const bar2 = foot.createDiv({ cls: "qf-ai-btns" });
         this.openBtn = bar2.createEl("button", { cls: "mod-cta", text: "在这个目录新建笔记" });
         this.openBtn.disabled = true;
         this.openBtn.addEventListener("click", (e) => {
             if (e && e.preventDefault) e.preventDefault();
             this.pick();
         });
-        const copyDir = bar2.createEl("button", { text: "复制目录路径" });
-        copyDir.addEventListener("click", () => {
-            const s = this.suggested();
-            if (s) this.copy(s.path, "目录路径已复制");
-            else new obsidian_1.Notice("先粘回 AI 给出的路径");
-        });
+        const close = bar2.createEl("button", { text: "关闭" });
+        close.addEventListener("click", () => this.close());
 
         this.renderPrompt();
         this.previewAnswer();
-        if (this.textEl && this.textEl.focus) this.textEl.focus();
     }
 
     renderPrompt() {
@@ -2397,7 +2579,7 @@ class AiSuggestModal extends obsidian_1.Modal {
         if (this.fileNameEl) {
             this.fileNameEl.setText(a
                 ? a.name + " · " + String(a.text || "").length.toLocaleString("zh-CN") + " 字"
-                : "没选（选了就把正文一起复制、并能直接拿来建笔记）");
+                : "没选（选了会一起复制正文）");
         }
         if (this.clearFileBtn) this.clearFileBtn.style.display = a ? "" : "none";
         /* 笔记名默认就取文件名：省一次输入，也让「AI 建议的目录 + 这篇正文」一步到位 */
@@ -2444,8 +2626,11 @@ class AiSuggestModal extends obsidian_1.Modal {
         return { path, rel, isFile: p.isFile, exists: this.dirExists(path, dirs), fixes: fixed.fixes };
     }
 
-    /* 索引里出现过的所有目录（含各级父目录），相对库根的完整路径 */
+    /* 索引里出现过的所有目录（含各级父目录），相对库根的完整路径。
+     * 弹窗开着的时候每次输入都会问一次（previewAnswer），所以缓存一份：
+     * 768 篇走三遍父目录不算贵，但没必要一个字算一遍。 */
     indexDirs() {
+        if (this._dirsCache) return this._dirsCache;
         const all = new Set();
         for (const it of this.panel.index.items) {
             let d = it.dirRel;
@@ -2455,6 +2640,7 @@ class AiSuggestModal extends obsidian_1.Modal {
                 d = cut < 0 ? "" : d.slice(0, cut);
             }
         }
+        this._dirsCache = all;
         return all;
     }
 
@@ -2609,11 +2795,12 @@ class FormatReportModal extends obsidian_1.Modal {
         contentEl.createEl("p", {
             cls: "qf-report-sum",
             text: "巡检 " + r.scanned + " 篇 · 有问题 " + r.bad + " 篇" +
-                "（缺键 " + t.missing + " / 空值 " + t.empty + " / 格式错 " + t.fail + " / 超长 " + t.warn + "）",
+                "（缺键 " + t.missing + " / 空值 " + t.empty + " / 格式错 " + t.fail +
+                " / 超长 " + t.warn + " / 未知键 " + (t.unknown || 0) + "）",
         });
         contentEl.createEl("p", {
             cls: "setting-item-description",
-            text: "14 键 = status、visibility、updated、token_count + 10 个 AI_ 字段。纯本地正则，不调用 AI、不改文件。超长只提示，不算「格式错」。",
+            text: "14 键 = status、visibility、updated、token_count + 10 个 AI_ 字段。纯本地正则，不调用 AI、不改文件。超长只提示，不算「格式错」；未知键是「多出来的、插件不认识的键」，同样不算格式错。",
         });
 
         if (!r.rows.length) {
@@ -2640,6 +2827,8 @@ class FormatReportModal extends obsidian_1.Modal {
             line("空值", "is-empty", issue.empty, (k) => k);
             line("格式错", "is-fail", issue.fail, (x) => x.key + "（" + x.why + "）");
             line("超长", "is-warn", issue.warn, (x) => x.key + "（" + x.why + "）");
+            line("未知键", "is-unknown", issue.unknown,
+                (x) => (x.near ? x.key + "（是不是 " + x.near + "？）" : x.key + "（插件不认这个键）"));
         }
 
         const bar = contentEl.createDiv({ cls: "qf-report-btns" });
@@ -2667,6 +2856,9 @@ class FormatReportModal extends obsidian_1.Modal {
             if (i.empty.length) parts.push("空值: " + i.empty.join(","));
             if (i.fail.length) parts.push("格式错: " + i.fail.map((x) => x.key + "(" + x.why + ")").join(","));
             if (i.warn.length) parts.push("超长: " + i.warn.map((x) => x.key + "(" + x.why + ")").join(","));
+            if (i.unknown && i.unknown.length) {
+                parts.push("未知键: " + i.unknown.map((x) => (x.near ? x.key + "(疑似" + x.near + ")" : x.key)).join(","));
+            }
             lines.push(row.item.rel + "\t" + parts.join(" | "));
         }
         return lines.join("\n");
@@ -3181,18 +3373,20 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
     buildFormatReport() {
         this.index.ensure();
         const rows = [];
-        const totals = { missing: 0, empty: 0, fail: 0, warn: 0 };
+        const totals = { missing: 0, empty: 0, fail: 0, warn: 0, unknown: 0 };
         let bad = 0;
         for (const item of this.index.items) {
             const f = item.format;
             if (!f) continue;
-            const n = f.missing.length + f.empty.length + f.fail.length + f.warn.length;
+            const unknown = (f.unknown || []).length;
+            const n = f.missing.length + f.empty.length + f.fail.length + f.warn.length + unknown;
             if (!n) continue;
             if (hasFormatProblem(f)) bad += 1;
             totals.missing += f.missing.length;
             totals.empty += f.empty.length;
             totals.fail += f.fail.length;
             totals.warn += f.warn.length;
+            totals.unknown += unknown;
             rows.push({ item, issues: f });
         }
         return { rows, totals, bad, scanned: this.index.items.length };
@@ -3326,6 +3520,7 @@ module.exports.FilesDiyIndex = FilesDiyIndex;
 module.exports.normalizeFreshness = normalizeFreshness;
 module.exports.FRESH_LABEL = FRESH_LABEL;
 module.exports.PRESETS = PRESETS;
+module.exports.PRESET_GROUPS = PRESET_GROUPS;
 module.exports.RECENT_MAX = RECENT_MAX;
 /* 新建笔记相关的纯函数（测试直接验路径与模板文本） */
 module.exports.META_FIELDS = META_FIELDS;
@@ -3338,6 +3533,9 @@ module.exports.NOTE_TEMPLATE_KEYS = NOTE_TEMPLATE_KEYS;
 module.exports.FORMAT_KEYS = FORMAT_KEYS;
 module.exports.FORMAT_RULES = FORMAT_RULES;
 module.exports.formatIssues = formatIssues;
+module.exports.unknownKeys = unknownKeys;
+module.exports.KNOWN_EXTRA_KEYS = KNOWN_EXTRA_KEYS;
+module.exports.editDistance = editDistance;
 module.exports.hasFormatProblem = hasFormatProblem;
 module.exports.DeleteConfirmModal = DeleteConfirmModal;
 module.exports.FormatReportModal = FormatReportModal;

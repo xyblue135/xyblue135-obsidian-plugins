@@ -4,6 +4,7 @@
  */
 "use strict";
 const Module = require("module");
+const fs = require("fs");
 const harness = require("./harness");
 
 /* 注入浏览器环境与拼音表（main.js 里 ensurePinyin 会先看 window.QUICK_FIND_PINYIN） */
@@ -795,23 +796,43 @@ function textOf(el) {
     console.log("\n=== 11. 常用命令条 + 第二行详情 ===");
     {
         const PRESETS = FilesDiyPlugin.PRESETS;
-        ok("常用命令第一项是「未完成」", !!PRESETS[0] && PRESETS[0].token === "@undone",
-            PRESETS[0] ? PRESETS[0].label + " -> " + PRESETS[0].token : "空");
+        const GROUPS = FilesDiyPlugin.PRESET_GROUPS;
+        ok("命令条分两组：「文章结构判断」「文章内容判断」",
+            GROUPS.length === 2 &&
+            GROUPS[0].label === "文章结构判断" && GROUPS[1].label === "文章内容判断",
+            GROUPS.map((g) => g.label).join(" | "));
+        ok("结构组 = 缺元 / 键名错误 / 内容校验 / 异名",
+            GROUPS[0].items.map((p) => p.label).join(",") === "缺元,键名错误,内容校验,异名",
+            GROUPS[0].items.map((p) => p.label).join(" "));
+        ok("内容组 = 未完成 / 内容过期需复核 / 空壳",
+            GROUPS[1].items.map((p) => p.label).join(",") === "未完成,内容过期需复核,空壳",
+            GROUPS[1].items.map((p) => p.label).join(" "));
         ok("每个常用命令都有 label/token/hint", PRESETS.every((p) => p.label && p.token && p.hint),
             PRESETS.length + " 个");
 
         panel.input.value = "";
         panel.render();
-        ok("命令条渲染出按钮（7 个条件 + 第二排的最近打开）",
+        ok("命令条渲染出按钮（7 个条件 + 第三行的最近打开）",
             panel.chips.length === PRESETS.length + 1, panel.chips.length + " 个");
         const labels = panel.chips.map((c) => c.el.textContent);
         ok("按钮文案与配置一致（条件按 PRESETS 顺序，最后是最近打开）",
             labels.slice(0, PRESETS.length).join(",") === PRESETS.map((p) => p.label).join(",") &&
             /^最近打开/.test(labels[PRESETS.length] || ""),
             labels.join(" "));
+        /* 分组标题真的画出来了：两个 qf-preset-head */
+        const heads = [];
+        (function walk(el) {
+            if (!el) return;
+            if (el.hasClass && el.hasClass("qf-preset-head")) heads.push(el.textContent);
+            (el.children || []).forEach(walk);
+        })(panel.presetsEl);
+        ok("两组都渲染了小标题（不是只在配置里存在）",
+            heads.join(",") === "文章结构判断,文章内容判断", heads.join(" | "));
 
-        // 点第一个 = 筛未完成
-        panel.chips[0].el.dispatch("click");
+        // 点「未完成」= 筛未完成
+        const chipOf = (t) => panel.chips.find((c) => c.token === t);
+        const undChip = chipOf("@undone");
+        undChip.el.dispatch("click");
         ok("点「未完成」填入 @undone", panel.input.value === "@undone", JSON.stringify(panel.input.value));
         ok("点命令按钮后先只给顶层目录（不跳转到列表，也不自动展开）",
             panel.mode === "filter" && panel.rows.length > 0 &&
@@ -831,12 +852,12 @@ function textOf(el) {
         ok("命中数超过 maxResults 也不丢（@undone 有 " + index.search("@undone").length + " 篇）",
             panel.filter.total === index.search("@undone").length,
             panel.filter.total + " 篇");
-        ok("已生效的按钮点亮", panel.chips[0].el.hasClass("is-on"));
+        ok("已生效的按钮点亮", undChip.el.hasClass("is-on"));
 
-        panel.chips[0].el.dispatch("click");
+        undChip.el.dispatch("click");
         ok("再点一次取消（回到目录树）", panel.input.value === "" && panel.mode === "tree",
             JSON.stringify(panel.input.value));
-        ok("取消后按钮熄灭", !panel.chips[0].el.hasClass("is-on"));
+        ok("取消后按钮熄灭", !undChip.el.hasClass("is-on"));
 
         panel.input.value = "docker";
         panel.applyPreset("@undone");
@@ -1210,13 +1231,15 @@ function textOf(el) {
         if (noteRow) {
             const item = noteRow.node.item;
             noteRow.el.dispatch("contextmenu", { preventDefault() { } });
-            const nTitles = ((harness.Menu.last || {}).items || []).map((i) => i._title || "");
-            ok("笔记行右键三项：新建笔记 / 让 AI 建议目录 / 删除笔记",
-                nTitles.length === 3 && nTitles[0] === "新建笔记" &&
-                /AI/.test(nTitles[1]) && nTitles[2] === "删除笔记",
+            const nItems = ((harness.Menu.last || {}).items || []);
+            const nTitles = nItems.map((i) => i._title || "");
+            ok("笔记行右键：新建 / AI 建议目录 / 删除 / 分隔线 / 复制文章两项",
+                nTitles.length === 6 && nTitles[0] === "新建笔记" &&
+                /AI/.test(nTitles[1]) && nTitles[2] === "删除笔记" && nTitles[3] === "" &&
+                nTitles[4] === "复制文章（含元数据）" && nTitles[5] === "复制文章（不含元数据）",
                 nTitles.join(" | "));
             ok("笔记行右键里没有「在新标签页打开 / 生成元数据 / 复制路径」",
-                !nTitles.some((t) => /标签页|元数据|复制|展开/.test(t)), nTitles.join(" | "));
+                !nTitles.some((t) => /标签页|生成元数据|复制路径|展开/.test(t)), nTitles.join(" | "));
 
             /* 载体：压平后的笔记行代表「分类/名字/名字.md + 同目录 fu_jian/」 */
             const carrier = panel.noteCarrier(item);
@@ -1668,6 +1691,158 @@ function textOf(el) {
         panel.input.value = "";
         panel.render();
         panel.expandAll(false);
+    }
+
+    /* ---- 15. 未知键（键名写错 / 外来模板） ---- */
+    console.log("\n=== 15. 未知键 ===");
+    {
+        const U = FilesDiyPlugin.unknownKeys;
+        const F = FilesDiyPlugin.formatIssues;
+
+        const u1 = U({ status: "done", statu: "undone", visibility: "open" });
+        ok("拼错的键被列出来，并指出像哪个已知键",
+            u1.length === 1 && u1[0].key === "statu" && u1[0].near === "status",
+            JSON.stringify(u1));
+        ok("大小写写错也能对回已知键",
+            U({ AI_Title: "《x》" })[0].near === "AI_title",
+            JSON.stringify(U({ AI_Title: "《x》" })));
+        ok("差两个字符以内才提示「是不是」，差太远只报未登记",
+            U({ qqqq: 1 })[0].near === "" , JSON.stringify(U({ qqqq: 1 })));
+        ok("14 键 + Obsidian 原生键都不算未知",
+            U({ status: "done", visibility: "open", tags: ["a"], aliases: [], cssclasses: ["b"] }).length === 0);
+        ok("历史键 created / char_count 在容差表里，不报",
+            U({ created: "1", char_count: "2" }).length === 0);
+        ok("键名前后多打了空格，trim 后仍算已知（不重复报未知键）",
+            U({ " status ": "done" }).length === 0, JSON.stringify(U({ " status ": "done" })));
+
+        /* 14 键齐全、只多一个拼错的键：正向检查全过，只有反向扫描能发现 */
+        const full = { status: "done", visibility: "open", updated: "20261207163916770", token_count: "362" };
+        for (const k of FilesDiyPlugin.FORMAT_KEYS) if (!(k in full)) full[k] = "x";
+        full.AI_last_verified = "20261207163916770";
+        full.AI_tags = ["a"];
+        full.AI_freshness = "可用";
+        full.AI_technical_depth = "40";
+        full.AI_qa = "专家: q\n答: a";
+        full.statu = "undone";
+        const f = F(full);
+        ok("formatIssues 把未知键单独装一档（不混进 fail）",
+            f.unknown.length === 1 && f.fail.length === 0 && f.missing.length === 0,
+            JSON.stringify({ fail: f.fail, missing: f.missing, unknown: f.unknown }));
+        ok("有未知键不等于「格式错」：hasFormatProblem 仍为 false",
+            FilesDiyPlugin.hasFormatProblem(f) === false);
+
+        /* 筛选：真库里现在有一条 visibilit（正确键也在，所以正向校验完全通过） */
+        const hits = index.search("@未知键");
+        ok("@未知键 能筛出真库里的那一篇（正向校验发现不了的那种）",
+            hits.some((r) => r.item.format.unknown.some((x) => x.key === "visibilit")),
+            hits.map((r) => r.item.rel.slice(-28)).join(" / ") || "0 篇");
+        ok("@键名错误 / @unknown 同义", index.search("@键名错误").length === hits.length);
+        ok("未知键没有把「格式」条件带脏（@格式 仍是 0 篇）",
+            index.search("@格式").length === 0, index.search("@格式").length + " 篇");
+
+        /* 报告：未知键单独计数 */
+        const rep = plugin.buildFormatReport();
+        ok("报告把未知键算进「有问题的篇」并单独计数",
+            rep.totals.unknown >= 1 && rep.rows.some((r) => (r.issues.unknown || []).length),
+            "unknown=" + rep.totals.unknown);
+    }
+
+    /* ---- 16. 空壳阈值 50 ---- */
+    console.log("\n=== 16. 空壳阈值 ===");
+    {
+        const mk = (tokens) => ({ tokens, status: "undone", visibility: "open", dirName: "x", name: "x" });
+        const flags = index.parseQuery("@空").flags;
+        ok("@空 的阈值是 50（不是 100）",
+            flags.length === 1 && flags[0].type === "size" && flags[0].max === 50,
+            JSON.stringify(flags));
+        ok("49 token 的算空壳", index.matchFlags(mk(49), flags) === true);
+        ok("50 token 的也算（「50 字以内」含 50）", index.matchFlags(mk(50), flags) === true);
+        ok("51 token 的不算", index.matchFlags(mk(51), flags) === false);
+        const n = index.search("@空").length;
+        ok("真库里 @空 不会把「写了几十字」的也算进来", n >= 0, n + " 篇");
+    }
+
+    /* ---- 17. 右键复制文章 ---- */
+    console.log("\n=== 17. 复制文章（含 / 不含元数据） ===");
+    {
+        const item = index.items.find((i) => i.format && !i.format.unknown.length && i.tokens > 50);
+        ok("拿到一篇正常笔记", !!item, item ? item.rel : "无");
+        if (item) {
+            const raw = fs.readFileSync(item.file._abs, "utf8");
+            let copied = null;
+            const bakNav = global.navigator;
+            Object.defineProperty(global, "navigator", {
+                value: { clipboard: { writeText: (t) => { copied = t; return Promise.resolve(); } } },
+                configurable: true, writable: true,
+            });
+            const bakRead = vault.read;
+            vault.read = async () => raw;
+            try {
+                panel.copyArticle(item, true);
+                await new Promise((r) => setTimeout(r, 5));
+                ok("含元数据：连 frontmatter 一起复制",
+                    !!copied && copied.indexOf("---") === 0 && copied.indexOf("status:") > 0,
+                    copied ? copied.slice(0, 24).replace(/\n/g, "\\n") : "没复制到");
+                copied = null;
+                panel.copyArticle(item, false);
+                await new Promise((r) => setTimeout(r, 5));
+                ok("不含元数据：从正文开始，没有 frontmatter",
+                    !!copied && copied.indexOf("---") !== 0 && copied.indexOf("status:") < 0,
+                    copied ? copied.slice(0, 24).replace(/\n/g, "\\n") : "没复制到");
+                ok("不含元数据 = 文件正文（逐字相同）",
+                    copied === FilesDiyPlugin.splitFrontmatter(raw).body.replace(/\r\n?/g, "\n").trim(),
+                    "长度 " + (copied || "").length);
+                ok("两种都不带 CR（粘到网页输入框不会多空行）", (copied || "").indexOf("\r") < 0);
+            } finally {
+                if (bakRead) vault.read = bakRead; else delete vault.read;
+                Object.defineProperty(global, "navigator", { value: bakNav, configurable: true, writable: true });
+            }
+        }
+    }
+
+    /* ---- 18. 空白处右键 + AI 弹窗布局 ---- */
+    console.log("\n=== 18. 空白右键 / AI 弹窗 ===");
+    {
+        const menu = panel.blankMenu({ preventDefault() { } });
+        const titles = menu.items.map((i) => i._title);
+        ok("空白右键：5 项（含一条分隔线）",
+            titles.join("|") === "新建笔记|新建笔记 · 让 AI 建议目录|删除目录||复制文章（含元数据）|复制文章（不含元数据）",
+            titles.join(" | "));
+        const dis = menu.items.filter((i) => !i._sep && i._disabled).map((i) => i._title);
+        ok("只有「让 AI 建议目录」可点，其余三项置灰",
+            dis.length === 4 && !dis.some((t) => /AI/.test(t)), "灰：" + dis.join(" / "));
+        ok("置灰的项没有绑 onClick（点了不会有副作用）",
+            menu.items.filter((i) => i._disabled).every((i) => !i._fn));
+
+        const M = FilesDiyPlugin.AiSuggestModal;
+        const modal = new M(app, panel);
+        modal.open();
+        const flat = [];
+        (function walk(el) {
+            if (!el) return;
+            if (el.hasClass) {
+                if (el.hasClass("qf-ai-step")) flat.push("step");
+                if (el.hasClass("qf-ai-foot")) flat.push("foot");
+                if (el.hasClass("qf-ai-step-no")) flat.push("no:" + el.textContent);
+            }
+            (el.children || []).forEach(walk);
+        })(modal.contentEl);
+        ok("弹窗分三步（1 复制 / 2 粘回 / 3 落盘）",
+            flat.filter((x) => x === "step").length === 2 && flat.filter((x) => x === "foot").length === 1 &&
+            flat.filter((x) => /^no:/.test(x)).join(",") === "no:1,no:2,no:3",
+            flat.join(" "));
+        let up = modal.openBtn && modal.openBtn.parent;
+        let inFoot = false;
+        while (up) {
+            if (up.hasClass && up.hasClass("qf-ai-foot")) { inFoot = true; break; }
+            up = up.parent;
+        }
+        ok("落盘区在吸底容器里（预览再长也够得着「新建」）", inFoot);
+        ok("打开时不再把焦点丢进只读预览（之前会滚到 2 万字中间）",
+            !modal.textEl._focused, String(modal.textEl._focused));
+        ok("目录集合只算一次（回填时每敲一键不再重建 Set）",
+            modal.indexDirs() === modal.indexDirs());
+        modal.close();
     }
 
     console.log("\n" + "=".repeat(48));

@@ -100,6 +100,16 @@ function ok(name, cond, detail) {
     const bad = index.search("@格式").length;
     ok("@缺键 篇数 = 24（22 + 新建 2 篇）", nokey === 24, "实际 " + nokey);
     ok("@格式 筛出 0 篇", bad === 0, "实际 " + bad);
+
+    /* 未知键：真库里就两条真实遗留 ——
+     *   修改显卡型号…md 的 `visibilit`（正确键 visibility 也在，正向校验查不出来）
+     *   山药肉泥蒸蛋汤…md 的 `source` / `triage`（外来模板写的）
+     * 这两个键清掉后这条会变成 0，届时改断言。 */
+    const unk = index.search("@未知键");
+    const unkKeys = unk.reduce((a, r) => a.concat(r.item.format.unknown.map((x) => x.key)), []);
+    ok("@未知键 命中 2 篇 / 3 个键（visibilit + source + triage）",
+        unk.length === 2 && unkKeys.sort().join(",") === "source,triage,visibilit",
+        unk.length + " 篇 · " + unkKeys.join(","));
     /* 结构体检：库里约定每篇都是「名字/名字.md」，@异名 应当为 0 */
     const split = index.search("@异名").length;
     const same = index.search("@同名").length;
