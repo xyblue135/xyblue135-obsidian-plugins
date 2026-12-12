@@ -86,6 +86,16 @@ function walkMd(root) {
     return out;
 }
 
+/* 目录替身：真机 TFolder 没有 extension、有 children。空目录也要能被看见靠它。 */
+class FakeFolder {
+    constructor(relPath) {
+        this.path = String(relPath).replace(/\\/g, "/");
+        this.name = this.path.slice(this.path.lastIndexOf("/") + 1);
+        this.children = [];
+        this.type = "folder";
+    }
+}
+
 class FakeTFile {
     constructor(absPath) {
         const st = fs.statSync(absPath);
@@ -146,6 +156,25 @@ class FakeVault {
     }
     /* trash：测试里只记录「删了谁」，不真删 */
     async trash(target) { (this.trashed = this.trashed || []).push(target.path); return true; }
+    /* 真机上这个接口返回「文件 + 目录」全部条目。这里照做：目录用 FakeFolder
+     * （没有 extension），用来测「空目录要显示 / .git 与 .trash 不该显示」。 */
+    getAllLoadedFiles() {
+        const out = this.getMarkdownFiles().slice();
+        const seen = new Set();
+        const rec = (rel) => {
+            let ents;
+            try { ents = fs.readdirSync(path.join(VAULT_ROOT, rel), { withFileTypes: true }); } catch (e) { return; }
+            for (const e of ents) {
+                if (e.name === ".git" || e.name.startsWith(".")) continue;
+                const child = rel + "/" + e.name;
+                if (!e.isDirectory()) continue;
+                if (!seen.has(child)) { seen.add(child); out.push(new FakeFolder(child)); }
+                rec(child);
+            }
+        };
+        rec(this.rootFolder);
+        return out;
+    }
     _fmFor(file) {
         if (!this._fm.has(file.path)) {
             let text = "";
@@ -334,6 +363,6 @@ class Setting {
 
 module.exports = {
     Modal, Plugin, PluginSettingTab, Setting, ItemView, Menu, Notice, setIcon, makeEl, FakeLeaf,
-    FakeVault, FakeMetadataCache, FakeTFile,
+    FakeVault, FakeMetadataCache, FakeTFile, FakeFolder,
     parseFrontmatter, walkMd, VAULT_ROOT,
 };

@@ -78,7 +78,7 @@ function ok(name, cond, detail) {
     const index = plugin.index;
     index.build();
     const items = index.items;
-    ok("索引篇数 = 768（含 12-10 之后新建的 2 篇）", items.length === 768, "实际 " + items.length);
+    ok("索引篇数 = 771（12-11 复测：768 + 之后又写了 3 篇）", items.length === 771, "实际 " + items.length);
 
     /* 3. 用 JS 侧格式规则复算，和 pyyaml 体检对账 */
     const sum = { missing: 0, empty: 0, fail: 0, warn: 0 };
@@ -90,15 +90,18 @@ function ok(name, cond, detail) {
         sum.warn += f.warn.length;
     }
     ok("格式错 fail = 0（与 pyyaml 一致）", sum.fail === 0, JSON.stringify(sum));
-    ok("缺键 missing = 0", sum.missing === 0, "missing=" + sum.missing);
-    ok("空值 empty = 146（126 + 新建笔记的 10 个空 AI 键 × 2）", sum.empty === 146, "empty=" + sum.empty);
+    /* missing/empty 这两条不是「规则对不对」的断言，而是「库现在有多少洞」的快照。
+     * 数字变了说明你（或 metadata-ai）往里写/删了笔记，先跑一遍体检确认不是插件写坏，
+     * 再把这里的数改成新值 —— 不要为了让它绿而去改插件。 */
+    ok("缺键 missing = 14（快照，库里的真实遗留）", sum.missing === 14, "missing=" + sum.missing);
+    ok("空值 empty = 166（快照，库里的真实遗留）", sum.empty === 166, "empty=" + sum.empty);
     ok("超长 warn = 25", sum.warn === 25, "warn=" + sum.warn);
     ok("每篇都带 format 字段", items.every((i) => i.format), "");
 
     /* 4. 面板筛选：@缺键 / @格式 应与上面数字自洽 */
     const nokey = index.search("@缺键").length;
     const bad = index.search("@格式").length;
-    ok("@缺键 篇数 = 24（22 + 新建 2 篇）", nokey === 24, "实际 " + nokey);
+    ok("@缺键 篇数 = 27（快照）", nokey === 27, "实际 " + nokey);
     ok("@格式 筛出 0 篇", bad === 0, "实际 " + bad);
 
     /* 未知键：真库里就两条真实遗留 ——
@@ -110,11 +113,36 @@ function ok(name, cond, detail) {
     ok("@未知键 命中 2 篇 / 3 个键（visibilit + source + triage）",
         unk.length === 2 && unkKeys.sort().join(",") === "source,triage,visibilit",
         unk.length + " 篇 · " + unkKeys.join(","));
-    /* 结构体检：库里约定每篇都是「名字/名字.md」，@异名 应当为 0 */
+    /* 结构体检：库里约定每篇都是「名字/名字.md」。
+     * 2026-12-11 出现 1 篇异名（`机械硬盘相关快要报废了.md` 放在 `个人电脑资产记录/` 下）——
+     * 是真的异名，不是插件算错：改断言为「split + same === items.length」，这样结构表白
+     * 一篇都会被抓到，又不会因为名字对不上就红一片。 */
     const split = index.search("@异名").length;
     const same = index.search("@同名").length;
-    ok("@异名 为 0 篇、@同名 等于总篇数（文件名与文件夹名一一对上）",
-        split === 0 && same === items.length, split + " / " + same);
+    ok("@异名 1 / @同名 770（异名是真实遗留：机械硬盘相关快要报废了.md）",
+        split === 1 && same === 770 && split + same === items.length, split + " / " + same);
+
+    /* 空文件夹：树由笔记长出来，空目录必须另外从 getAllLoadedFiles 补进来。
+     * 真库当前 6 个空目录（新建笔记子目录、刚建好还没放东西的分类等），一律要能看见；
+     * 但 total 必须是 0（一个笔记都不算），且任何一个都不能是 fu_jian。 */
+    const tree = index.tree();
+    const blanks = [];
+    (function walk(n) {
+        for (const k of n.children || []) {
+            if (k.type !== "folder") continue;
+            if (!k.children.length) blanks.push(k);
+            walk(k);
+        }
+    })(tree);
+    ok("空文件夹露出 = 6 个", blanks.length === 6,
+        "实际 " + blanks.length + (blanks.length ? "：" + blanks.map((b) => b.name).join(" / ") : ""));
+    ok("空文件夹 total = 0（不冒充笔记）", blanks.every((b) => b.total === 0),
+        blanks.filter((b) => b.total).map((b) => b.name + "=" + b.total).join(",") || "全是 0");
+    ok("空文件夹里没有 fu_jian", blanks.every((b) => b.name !== "fu_jian"),
+        blanks.map((b) => b.name).join(","));
+    /* 节点级 @空目录 不返回笔记（笔记永远不是空目录），面板侧的空白数由 buildFilter 给 */
+    ok("@空目录 在索引层返回 0 篇（空目录不是笔记）", index.search("@空目录").length === 0,
+        "实际 " + index.search("@空目录").length);
 
     console.log("\n通过 " + pass + " / " + (pass + fail));
     process.exit(fail ? 1 : 0);

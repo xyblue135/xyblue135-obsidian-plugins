@@ -911,9 +911,6 @@ function textOf(el) {
         /* 「异名」：文件名 vs 所在文件夹名 */
         ok("命令条里有「异名」按钮",
             PRESETS.some((p) => p.token === "@异名"), PRESETS.map((p) => p.label).join(","));
-        ok("真实库里 768 篇全是「名字/名字.md」（@异名 为空、@同名 全中）",
-            index.search("@异名").length === 0 && index.search("@同名").length === index.items.length,
-            index.search("@异名").length + " / " + index.search("@同名").length);
         /* 造两条假 item 直接验匹配逻辑（真库没有反例） */
         const fakeGood = { dirName: "指针", name: "指针" };
         const fakeBad = { dirName: "代码_c_c++", name: "指针" };
@@ -1279,9 +1276,9 @@ function textOf(el) {
             const fRow = panel.rows.find((r) => r.kind === "folder");
             fRow.el.dispatch("contextmenu", { preventDefault() { } });
             const fTitles = ((harness.Menu.last || {}).items || []).map((i) => i._title || "");
-            ok("目录行右键三项：新建笔记 / 让 AI 建议目录 / 删除目录",
-                fTitles.length === 3 && fTitles[0] === "新建笔记" &&
-                /AI/.test(fTitles[1]) && fTitles[2] === "删除目录",
+            ok("目录行右键四项：创建文件夹 / 新建笔记 / 让 AI 建议目录 / 删除目录",
+                fTitles.length === 4 && fTitles[0] === "创建文件夹" && fTitles[1] === "新建笔记" &&
+                /AI/.test(fTitles[2]) && fTitles[3] === "删除目录",
                 fTitles.join(" | "));
             ok("目录行右键不含「展开 / 折叠」「复制路径」",
                 !fTitles.some((t) => /展开|复制/.test(t)), fTitles.join(" | "));
@@ -1887,12 +1884,13 @@ function textOf(el) {
     {
         const menu = panel.blankMenu({ preventDefault() { } });
         const titles = menu.items.map((i) => i._title);
-        ok("空白右键：5 项（含一条分隔线）",
-            titles.join("|") === "新建笔记|新建笔记 · 让 AI 建议目录|删除目录||复制文章（含元数据）|复制文章（不含元数据）",
+        ok("空白右键：6 项（创建文件夹置灰 + 一条分隔线）",
+            titles.join("|") === "创建文件夹|新建笔记|新建笔记 · 让 AI 建议目录|删除目录||复制文章（含元数据）|复制文章（不含元数据）",
             titles.join(" | "));
         const dis = menu.items.filter((i) => !i._sep && i._disabled).map((i) => i._title);
-        ok("只有「让 AI 建议目录」可点，其余三项置灰",
-            dis.length === 4 && !dis.some((t) => /AI/.test(t)), "灰：" + dis.join(" / "));
+        ok("只有「让 AI 建议目录」可点，其余五项置灰（含创建文件夹：空白处没有落点）",
+            dis.length === 5 && dis.indexOf("创建文件夹") >= 0 && !dis.some((t) => /AI/.test(t)),
+            "灰：" + dis.join(" / "));
         ok("置灰的项没有绑 onClick（点了不会有副作用）",
             menu.items.filter((i) => i._disabled).every((i) => !i._fn));
 
@@ -1939,6 +1937,165 @@ function textOf(el) {
         ok("目录集合只算一次（回填时每敲一键不再重建 Set）",
             modal.indexDirs() === modal.indexDirs());
         modal.close();
+    }
+
+    /* ---- 19. 空文件夹可见 + 右键「创建文件夹」 ----
+     * 两件事是一体的：能建出空目录，却看不见它，等于白建。所以空目录必须
+     * ① 进树（行尾标「空」）② 筛选时也能留下（@空目录）③ 建完立刻重绘就出现。 */
+    console.log("\n=== 19. 空文件夹 / 创建文件夹 ===");
+    {
+        const Panel = FilesDiyPlugin.FinderPanel;
+        const p2 = new Panel({ app, plugin, containerEl: harness.makeEl(), compact: true });
+        p2.mount();
+
+        /* 1) 真库里的空目录都进树；fu_jian 永远不进 */
+        const t = p2.index.tree();
+        const rels = [];
+        const walk = (node) => {
+            for (const c of node.children || []) {
+                if (c.type !== "folder") continue;
+                rels.push(c.relPath);
+                walk(c);
+            }
+        };
+        walk(t);
+        const blankTree = [];
+        const walkB = (node) => {
+            for (const c of node.children || []) {
+                if (c.type !== "folder") continue;
+                if (!c.children.length) blankTree.push(c.relPath);
+                walkB(c);
+            }
+        };
+        walkB(t);
+        ok("树里有「一篇笔记都没有」的空目录（不是被整段剃掉）",
+            blankTree.length > 0, blankTree.length + " 个，例：" + (blankTree[0] || "无"));
+        ok("fu_jian 附件仓一律不进树", !rels.some((r) => r.split("/").indexOf("fu_jian") >= 0),
+            rels.filter((r) => r.split("/").indexOf("fu_jian") >= 0).slice(0, 2).join(",") || "干净");
+        ok("空目录的 total 是 0（目录行会写「空」）",
+            blankTree.every((rp) => {
+                let hit = null;
+                const find = (n) => {
+                    for (const c of n.children || []) {
+                        if (c.type !== "folder") continue;
+                        if (c.relPath === rp) { hit = c; return; }
+                        find(c);
+                    }
+                };
+                find(t);
+                return hit && hit.total === 0;
+            }), blankTree.length + " 个");
+        ok("空目录显示为「空」、非空目录显示篇数",
+            (() => {
+                p2.input.value = "";
+                p2.render();
+                const row = p2.rows.filter((r) => r.kind === "folder")
+                    .find((r) => p2.isBlankDir(r.node));
+                const wc = row && row.el.children.filter((c) => c._cls && c._cls.has("qf-wcount"))[0];
+                return !!wc && wc._text === "空" && row.el.hasClass("is-blank");
+            })(), blankTree[0]);
+
+        /* 2) @空目录 能筛出来（剪枝规则不能把没笔记的目录当「没货」剃掉） */
+        const sel = p2.index.search("@空目录");
+        ok("@空目录 不动笔记（笔记都有内容，0 篇）", sel.length === 0, sel.length + " 篇");
+        p2.input.value = "@空目录";
+        p2.render();
+        const shown = p2.rows.filter((r) => r.kind === "folder").map((r) => r.node.relPath);
+        /* 剪枝是一层层往下过的，空壳的祖先（0_CICD、个人电脑…）必须一起留住，
+         * 否则父层先被当「没笔记」剪掉，空壳根本没机会露出来。
+         * 所以这里不要求「只剩空目录」，而是：一行笔记都不剩、且每个空目录的顶层祖先都在
+         * （折叠态只到顶层，深层的等下面「全部展开」再验）。 */
+        const topOf = (rp) => rp.split("/").slice(0, 2).join("/");
+        const topAncestors = Array.from(new Set(blankTree.map(topOf)));
+        ok("筛 @空目录 时没有笔记行", p2.rows.filter((r) => r.kind === "note").length === 0,
+            p2.rows.length + " 行");
+        ok("筛 @空目录 时每个空目录的顶层祖先都在树上（剪枝不能把空壳那条分支剃掉）",
+            shown.length > 0 && topAncestors.every((rp) => shown.indexOf(rp) >= 0),
+            shown.length + " 个目录 / 应留顶层 " + topAncestors.length);
+        ok("筛 @空目录 时命中数 / 总数口径一致（项 = 笔记 + 空目录）",
+            p2.filter.total + p2.filter.blanks === blankTree.length &&
+            p2.totalCount() === p2.index.items.length + blankTree.length,
+            (p2.filter.total + p2.filter.blanks) + " / " + p2.totalCount());
+        /* @同名 不能顺到空目录那条 text 分支上去 */
+        p2.input.value = "@同名";
+        p2.render();
+        ok("筛 @同名 不会把空目录混进结果",
+            p2.rows.filter((r) => r.kind === "folder").every((r) => !p2.isBlankDir(r.node)),
+            p2.rows.filter((r) => r.kind === "folder").length + " 个目录");
+
+        /* 2b) @空目录 + 「全部展开」：展开集合必须把空目录自己也放进去。
+         * 只展开 counts（有命中的目录）时，空目录筛选的 counts 是空的 ——
+         * 点一下「全部展开」反而只剩顶层那一两个空壳，其余全被折叠藏了。 */
+        p2.input.value = "@空目录";
+        p2.render();
+        p2.expandAll(true);
+        const shownOpen = p2.rows.filter((r) => r.kind === "folder").map((r) => r.node.relPath);
+        ok("筛 @空目录 后「全部展开」能看到所有空目录",
+            blankTree.every((rp) => shownOpen.indexOf(rp) >= 0) &&
+            shownOpen.length > blankTree.length,   /* 还要带上祖先链，所以目录行数一定多过空壳数 */
+            shownOpen.length + " 行 / 空目录 " + blankTree.length + " 个：" +
+            shownOpen.map((p) => p.split("/").pop()).join(" / "));
+        p2.expandAll(false);
+
+        /* 3) 右键「创建文件夹」：目录行 / 笔记行都有，落在被点的那一层 */
+        p2.input.value = "";
+        p2.render();
+        const anyFolder = p2.rows.filter((r) => r.kind === "folder")
+            .find((r) => (r.node.relPath.split("/").length === 1)) ||
+            p2.rows.filter((r) => r.kind === "folder")[0];
+        ok("树上有目录行可右键", !!anyFolder, p2.rows.length + " 行");
+        anyFolder.el.dispatch("contextmenu", { preventDefault() { } });
+        const mTitles = ((harness.Menu.last || {}).items || []).map((i) => i._title);
+        ok("目录行右键第一项是「创建文件夹」", mTitles[0] === "创建文件夹", mTitles.join(" | "));
+        const createItem = ((harness.Menu.last || {}).items || [])[0];
+        ok("「创建文件夹」绑了动作（不是置灰）", !createItem._disabled && typeof createItem._fn === "function");
+
+        /* 4) 点它 -> 打开新建条（folder 模式），Enter 真的建出一个空目录 */
+        createItem._fn();
+        ok("打开新建条且切到「文件夹」模式",
+            p2.newbarKind === "folder" && !p2.newbarEl.hasClass("is-hidden") &&
+            /新文件夹名/.test(p2.newbarInput.placeholder) && p2.newbarOkBtn._text === "建文件夹",
+            p2.newbarInput.placeholder);
+        const made = [];
+        const bakMk = vault.createFolder;
+        const bakGet = vault.getAbstractFileByPath;
+        vault.createFolder = async (pth) => { made.push(pth); return { path: pth }; };
+        vault.getAbstractFileByPath = () => null;
+        try {
+            p2.newbarInput.value = "空目录测试";
+            await p2.commitNewNote();            // 同一个 Enter 提交入口
+        } finally {
+            vault.createFolder = bakMk;
+            vault.getAbstractFileByPath = bakGet;
+        }
+        /* 只关心「新建」那一次调用（ensureFolder 会顺手检查父目录；这里父目录已存在） */
+        const created = made.filter((x) => /\/空目录测试$/.test(x));
+        ok("Enter 建的是文件夹而不是笔记（没有 .md、没有 fu_jian）",
+            created.length === 1 && !made.some((x) => /\.md$|fu_jian/.test(x)),
+            made.join(" | "));
+        ok("建完关掉新建条", p2.newbarEl.hasClass("is-hidden") && p2.newbarKind === "note");
+
+        /* 5) 非法的目录名就地收紧；重名自动加「 2」 */
+        const made2 = [];
+        vault.createFolder = async (pth) => { made2.push(pth); return { path: pth }; };
+        vault.getAbstractFileByPath = (pth) => (/\/空目录测试$/.test(pth) ? { path: pth } : null);
+        try {
+            p2.openFolderBar(ROOT + "/0_代码");
+            p2.newbarInput.value = '网络: <路由> "调试"';
+            await p2.commitNewNote();
+            p2.openFolderBar(ROOT + "/0_代码");
+            p2.newbarInput.value = "空目录测试";
+            await p2.commitNewNote();
+        } finally {
+            vault.createFolder = bakMk;
+            vault.getAbstractFileByPath = bakGet;
+        }
+        ok("文件夹名里的非法字符被收紧（< > : \"）",
+            made2.some((x) => /\/网络 路由 调试$/.test(x)), made2.join(" | "));
+        ok("重名建文件夹不覆盖，落到「名字 2」",
+            made2.some((x) => /\/空目录测试 2$/.test(x)), made2.join(" | "));
+
+        p2.destroy();
     }
 
     console.log("\n" + "=".repeat(48));

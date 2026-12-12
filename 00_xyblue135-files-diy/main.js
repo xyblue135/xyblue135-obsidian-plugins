@@ -738,6 +738,31 @@ class FilesDiyIndex {
         return this;
     }
 
+    /* 白名单里「真实存在」的目录（相对库根的完整路径）。
+     * 只用来补树上那些没有笔记的空目录；fu_jian 与任何 .. / . 段一律跳过。
+     * 真实库走 `vault.getAllLoadedFiles()`；离线 harness 没有这个接口时用
+     * FakeFolder 兜底；两者都没有就当「没有空目录」，不让整棵树挂掉。 */
+    scanFolders() {
+        const out = [];
+        const roots = this.roots;
+        const vault = this.app && this.app.vault;
+        const all = vault && typeof vault.getAllLoadedFiles === "function" ? vault.getAllLoadedFiles() : [];
+        const take = (p, isDir) => {
+            const s = String(p || "").replace(/^\/+|\/+$/g, "");
+            if (!s || !isDir) return;
+            if (!pathInWhitelist(s, roots)) return;
+            if (s.split("/").indexOf("fu_jian") >= 0) return;
+            out.push(s);
+        };
+        for (const f of all || []) {
+            if (!f || !f.path) continue;
+            take(f.path, !f.extension && (f.children !== undefined || f._dir === true || f.type === "folder"));
+        }
+        /* 白名单根本身也可能还没在索引里出现（一个笔记都没有的库），补一层 */
+        if (!out.length) for (const r of roots) out.push(r);
+        return out;
+    }
+
     /* 「最近打开」的 path -> 时间戳。这不是笔记里的数据，是面板自己的使用记录，
      * 所以不进 build()、不参与 markDirty —— 点开一篇不该让整棵索引重建。
      * 只有 40 条，每次查询现做一张 Map，比维护缓存和失效逻辑便宜。 */
@@ -818,6 +843,8 @@ class FilesDiyIndex {
                 if (v === "深" || v === "deep") { out.flags.push({ type: "depth", min: 40 }); continue; }
                 if ((m = /^(?:长|long)(\d+)$/.exec(v))) { out.flags.push({ type: "size", min: +m[1] }); continue; }
                 if (v === "长" || v === "long") { out.flags.push({ type: "size", min: 1500 }); continue; }
+                /* 空目录：一篇笔记都没有（连空子目录也没有）—— 建完还没往里写东西的壳 */
+                if (v === "空目录" || v === "空文件夹" || v === "emptydir") { out.flags.push({ type: "blank" }); continue; }
             }
             out.text.push(p.toLowerCase());
         }
@@ -848,6 +875,10 @@ class FilesDiyIndex {
                 if (item.dirName && item.dirName === item.name) return false;
             } else if (f.type === "namesame") {
                 if (!item.dirName || item.dirName !== item.name) return false;
+            } else if (f.type === "blank") {
+                /* 空目录：一个节点都没有（连空子目录都没有）。不写这一档的话
+                 * text 里那句「空」会把「空目录」当成普通搜索词，@同名 会顺到它。 */
+                if (!item.blank) return false;
             } else if (f.type === "recentopen") {
                 /* 只在「面板里点开过、且还在记录里」的笔记 */
                 if (!recentAt || !recentAt.has(item.path)) return false;
@@ -1031,6 +1062,12 @@ class FilesDiyIndex {
                 depth: 0,
             });
         }
+
+        /* 一篇笔记都没有的目录也要露出来 —— 刚「创建文件夹」之后它是个空壳，
+         * 如果树上不显示，人就以为没建成功。做法：把白名单里的真目录补进来
+         * （笔记所在的目录上面各层本来就已经在了，这里只新增「不在索引里」的那些）。
+         * fu_jian 是附件仓，永远不露。 */
+        for (const p of this.scanFolders()) folderOf(p);
 
         // 压平：目录里只有一篇同名笔记 -> 直接变成笔记节点
         const flatten = (node) => {
@@ -1395,8 +1432,7 @@ class FinderPanel {
     newNoteFolder() {
         const row = this.rows[this.active];
         if (row && row.kind === "folder") return row.node.relPath || "";
-        if (row && row.kind === "note") return row.node.item.dirRel || "";
-        /* 什么都没选：落在第一个白名单目录下（绝不要落到库根，自治系统之外） */
+        if (row && row.kind === "note") return row.node.item.dirRel || "";        /* 什么都没选：落在第一个白名单目录下（绝不要落到库根，自治系统之外） */
         return this.index.roots[0] || "";
     }
 
@@ -1410,6 +1446,9 @@ class FinderPanel {
             cls: "qf-newbar-input",
             attr: { placeholder: "新笔记名，Enter 创建", spellcheck: "false", autocomplete: "off" },
         });
+        /* 这条输入条服务两种模式（笔记 / 文件夹），提示语和按钮文案由 openBar 改；
+         * 这里只留一个尾巴说明，平时是空的。 */
+        this.newbarTipEl = bar.createSpan({ cls: "qf-newbar-tip" });
         /* 这个输入框在面板内部：keydown 不能冒泡给面板的 onKey，否则 ↑↓ 会去移动树 */
         this.newbarInput.addEventListener("keydown", (e) => {
             e.stopPropagation();
@@ -1417,6 +1456,7 @@ class FinderPanel {
             else if (e.key === "Escape") { e.preventDefault(); this.closeNewBar(); this.focus(); }
         });
         const ok = bar.createEl("button", { cls: "qf-newbar-ok", text: "创建" });
+        this.newbarOkBtn = ok;
         ok.title = "Enter";
         ok.addEventListener("click", (e) => { if (e && e.preventDefault) e.preventDefault(); this.commitNewNote(); });
         const cancel = bar.createEl("button", { cls: "qf-newbar-cancel", text: "×" });
@@ -1435,15 +1475,26 @@ class FinderPanel {
     }
 
     openNewBar(folder) {
+        this.openBar("note", folder);
+    }
+
+    /* 「新建文件夹」和「新建笔记」共用一条输入条：同一个位置、同一个 Enter 提交，
+     * 只换提示语和提交动作 —— 两者只差「建目录」还是「建 名字/名字.md」。 */
+    openFolderBar(folder) {
+        this.openBar("folder", folder);
+    }
+
+    openBar(kind, folder) {
         if (!this.newbarEl) return;
+        this.newbarKind = kind === "folder" ? "folder" : "note";
         const f = folder == null ? this.newNoteFolder() : folder;
         /* 记住这次的目标目录：右键 A 目录后，键盘选中可能还停在 B，
          * 提交时若重新按「当前选中」推断，就会建到 B 去。 */
         this.newbarFolder = f;
         /* 显示时剥掉白名单前缀：面板太窄，`00-files-diy-…/0_代码` 会把输入框挤没，
          * 只留「相对白名单根」的那一段（多层用 " / " 连起来）。真实路径仍在 title 里。 */
-        const rootName = String(this.index.roots[0] || "库根").split("/").filter(Boolean).pop() || "库根";
         const stripRoot = (p) => {
+            const rootName = String(this.index.roots[0] || "库根").split("/").filter(Boolean).pop() || "库根";
             const pre = this.index.roots.find((r) => p === r || p.indexOf(r + "/") === 0);
             if (!pre) return p || rootName;
             const rest = p === pre ? "" : p.slice(pre.length + 1);
@@ -1451,13 +1502,24 @@ class FinderPanel {
         };
         this.newbarEl.removeClass("is-hidden");
         this.newbarDir.setText(stripRoot(f) + " /");
-        this.newbarDir.title = "将创建：" + newNotePath(f, "笔记名");
-        this.newbarInput.value = "";
-        if (this.newbarInput.focus) this.newbarInput.focus();
+        this.newbarEl.addClass(this.newbarKind === "folder" ? "is-folder" : "is-note");
+        this.newbarEl.removeClass(this.newbarKind === "folder" ? "is-note" : "is-folder");
+        if (this.newbarInput) {
+            this.newbarInput.placeholder = this.newbarKind === "folder"
+                ? "新文件夹名，Enter 创建" : "新笔记名，Enter 创建";
+            this.newbarInput.value = "";
+        }
+        if (this.newbarOkBtn) this.newbarOkBtn.setText(this.newbarKind === "folder" ? "建文件夹" : "创建");
+        if (this.newbarTipEl) this.newbarTipEl.setText(this.newbarKind === "folder" ? "只建目录，不建笔记" : "");
+        this.newbarDir.title = this.newbarKind === "folder"
+            ? "将创建目录：" + (f ? f + "/" : "") + "文件夹名"
+            : "将创建：" + newNotePath(f, "笔记名");
+        if (this.newbarInput && this.newbarInput.focus) this.newbarInput.focus();
     }
 
     closeNewBar() {
         this.newbarFolder = null;
+        this.newbarKind = "note";
         if (!this.newbarEl) return;
         this.newbarEl.addClass("is-hidden");
         if (this.newbarInput) this.newbarInput.value = "";
@@ -1510,6 +1572,9 @@ class FinderPanel {
     /* 创建：路径 = 分类/笔记名/笔记名.md，内容只写 5 个工作流键（AI_* 交给 metadata-ai）。
      * 重名不覆盖，自动加「 2」「 3」。 */
     async commitNewNote() {
+        /* 新建条有两种模式：笔记（默认）/ 文件夹。同一条输入条，只换落盘动作，
+         * 但提交时必须看「打开时是哪一种」，不能按当前别处状态猜。 */
+        if (this.newbarKind === "folder") return this.commitNewFolder();
         const name = sanitizeNoteName(this.newbarInput && this.newbarInput.value);
         if (!name) { new obsidian_1.Notice("先写个笔记名"); return; }
         /* 优先用打开新建条时记下的目录（右键点的那个），没有再按当前选中推断 */
@@ -1517,6 +1582,33 @@ class FinderPanel {
         try {
             await this.createNoteAt(folder, name);
             this.closeNewBar();
+        } catch (e) {
+            new obsidian_1.Notice("创建失败：" + (e && e.message ? e.message : e));
+        }
+    }
+
+    /* 只建一个空目录（就字面意思：不写任何 md、不建 fu_jian）。建完立刻
+     * markDirty + 重绘：空目录现在也会出现在树上（行尾标「空」），落盘后一眼就能看见。 */
+    async commitNewFolder() {
+        const raw = String((this.newbarInput && this.newbarInput.value) || "");
+        const name = cleanDirSeg(raw);
+        if (!name) { new obsidian_1.Notice("先写个文件夹名"); return; }
+        if (name !== raw.trim()) new obsidian_1.Notice("名字里的非法字符已去掉：" + name);
+        const parent = String(this.newbarFolder == null ? this.newNoteFolder() : this.newbarFolder || "")
+            .split("/").map((s) => s.trim()).filter(Boolean).join("/");
+        const path = (parent ? parent + "/" : "") + name;
+        const vault = this.app.vault;
+        try {
+            /* 已存在：建到「名字 2」去，别覆盖、也别报一句看不懂的失败 */
+            let target = path;
+            let i = 2;
+            while (vault.getAbstractFileByPath(target)) target = path + " " + i++;
+            await this.ensureFolder(target);
+            this.index.markDirty();
+            this.render();
+            new obsidian_1.Notice("已创建文件夹 " + target);
+            this.closeNewBar();
+            return target;
         } catch (e) {
             new obsidian_1.Notice("创建失败：" + (e && e.message ? e.message : e));
         }
@@ -1679,8 +1771,12 @@ class FinderPanel {
         const anchor = this.captureAnchor(keep);
         if (this.filter) {
             /* 筛选态：只处理「命中的目录」，别把整棵树的展开状态一起改了。
-             * 筛选默认全折叠，所以这里只有「全部展开」有意义。 */
-            this.filter.open = open ? new Set(this.filter.counts.keys()) : new Set();
+             * 筛选默认全折叠，所以这里只有「全部展开」有意义。
+             * 空目录筛选（@空目录）时 counts 是空的，只展开 counts 等于什么都没展开
+             * —— 把 blankDirs 一起放进去，否则六个空壳一个都看不到。 */
+            const openSet = new Set(this.filter.counts.keys());
+            if (this.filter.blankDirs) for (const p of this.filter.blankDirs) openSet.add(p);
+            this.filter.open = open ? openSet : new Set();
             this.renderTree({ anchor });
             return;
         }
@@ -1722,7 +1818,9 @@ class FinderPanel {
         this.tailRows = [];
         this.renderHitbar();
 
-        if (this.filter && !this.filter.total) {
+        /* 一条都没命中才出这个空态。注意 @空目录 命中 0 篇笔记是正常的 ——
+         * 它命中「目录」，所以要连 blanks 一起算，否则筛空目录反而显示「没有匹配」。 */
+        if (this.filter && !this.filter.total && !(this.filter.blanks > 0)) {
             this.body.createDiv({
                 cls: "qf-empty",
                 text: "没有匹配。路径还在，但树下已经没有笔记符合这组条件。换个条件或清空试试。",
@@ -1770,6 +1868,32 @@ class FinderPanel {
                 counts.set(acc, (counts.get(acc) || 0) + 1);
             }
         }
+        /* 空目录也要能筛出来（@空目录）—— 它没有笔记，剪枝规则天然会把它当「没货」剃掉，
+         * 所以这里单独记一份命中目录，剪枝时给它们开口子。
+         * 注意要连**祖先链**一起记：剪枝是一层一层往下过滤的，只记空壳自己
+         * （如 `0_CICD/工具`）的话，父层 `0_CICD` 因为子树「没笔记」会先被剪掉，
+         * 空壳根本没机会露出来 —— 表现就是「@空目录 只显示顶层那一两个」。 */
+        const blankDirs = new Set();
+        let blanks = 0;
+        if (parsed.flags.some((f) => f.type === "blank")) {
+            const walk = (node) => {
+                for (const c of node.children || []) {
+                    if (c.type !== "folder") continue;
+                    if (!c.children.length) {
+                        blankDirs.add(c.relPath);
+                        blanks += 1;
+                        /* 把这一路祖先都标成「有货」，让分支撑得住 */
+                        let cur = c;
+                        while (cur && cur.type === "folder" && cur.relPath) {
+                            blankDirs.add(cur.relPath);
+                            cur = cur.parent;
+                        }
+                    }
+                    walk(c);
+                }
+            };
+            walk(this.index.tree());
+        }
         /* 默认全折叠：筛选只负责回答「哪些目录里有货」，展开哪一支由用户自己点。
          * 同一个条件下重绘（点目录、改开关）沿用上次的展开集合，否则点一下就被重置。 */
         let open;
@@ -1797,13 +1921,38 @@ class FinderPanel {
             const all = this.index.items.length;
             stats = { done, all, stale, staleDays, rate: all ? Math.round((done / all) * 1000) / 10 : 0 };
         }
-        return { q, total: items.length, matched, counts, open, stats, sorter: SORTERS[parsed.sort] || null };
+        return {
+            q, total: items.length, matched, counts, open, stats, blankDirs, blanks,
+            sorter: SORTERS[parsed.sort] || null,
+        };
     }
 
     /* 筛选态下目录是否展开：只有一个来源 —— 这次筛选里用户点开过哪些目录 */
     isOpen(node) {
         if (!this.filter) return this.isExpanded(node.relPath);
         return this.filter.open.has(node.relPath);
+    }
+
+    /* 空目录 = 一个节点都没有（连空子目录都没有）。
+     * 「有子目录但都没笔记」不算空 —— 展开就看得见东西，别把还有货的分支删掉。 */
+    isBlankDir(node) {
+        return !!(node && node.type === "folder" && !node.children.length);
+    }
+
+    /* 筛选态下一共有几篇：笔记 + 空目录。顶栏的「命中 N / 总 M」两边口径必须一致，
+     * 不然筛「@空目录」时会显示「命中 3 / 768 篇」，看着像个 bug。 */
+    totalCount() {
+        const index = this.index.ensure();
+        let n = index.items.length;
+        const walk = (node) => {
+            for (const c of node.children || []) {
+                if (c.type !== "folder") continue;
+                if (!c.children.length) n += 1;
+                walk(c);
+            }
+        };
+        walk(index.tree());
+        return n;
     }
 
     renderHitbar() {
@@ -1818,9 +1967,9 @@ class FinderPanel {
         const f = this.filter;
         const txt = bar.createSpan({
             cls: "qf-hit-text",
-            text: "筛选中 · 命中 " + f.total + " / " + this.index.items.length + " 篇",
+            text: "筛选中 · 命中 " + (f.total + (f.blanks || 0)) + " / " + this.totalCount() + " 项",
         });
-        txt.title = "默认只列有货的目录，点目录行展开查看里面的笔记；顶部的展开按钮可一次全摊开";
+        txt.title = "笔记 + 空目录。默认只列有货的目录，点目录行展开查看里面的笔记；顶部的展开按钮可一次全摊开";
         const clear = bar.createEl("button", { cls: "qf-hit-clear", text: "清空" });
         clear.title = "清空条件，回到完整目录树（Esc）";
         clear.addEventListener("click", (e) => {
@@ -1861,7 +2010,10 @@ class FinderPanel {
         const f = this.filter;
         let kids = node.children;
         if (f) {
-            kids = kids.filter((c) => (c.type === "folder" ? f.counts.has(c.relPath) : f.matched.has(c.item.path)));
+            /* 目录留下 = 子树里有命中笔记，或它自己是「@空目录」命中的空壳 */
+            kids = kids.filter((c) => (c.type === "folder"
+                ? (f.counts.has(c.relPath) || (f.blankDirs && f.blankDirs.has(c.relPath)))
+                : f.matched.has(c.item.path)));
             if (f.sorter) kids = this.sortBySorter(kids, f.sorter);
         }
         return kids;
@@ -1905,14 +2057,24 @@ class FinderPanel {
         const tw = row.createSpan({ cls: "qf-twist" });
         try { obsidian_1.setIcon(tw, this.isOpen(node) ? "chevron-down" : "chevron-right"); } catch (e) { }
         row.createSpan({ cls: "qf-wname", text: node.name });
+        /* 空目录（一篇笔记都没有）：行尾写「空」。没有这个记号时，展开的目录下面
+         * 什么也不出，看着像渲染坏了 —— 其实它就是刚建好的壳。 */
+        const blank = this.isBlankDir(node);
+        if (blank) row.addClass("is-blank");
         if (f) {
-            /* 命中数 / 总数：一眼看出这个目录是被整段留下还是只留了几篇 */
-            const hit = f.counts.get(node.relPath) || 0;
-            row.createSpan({ cls: "qf-wcount is-hit", text: hit + "/" + node.total });
+            /* 命中数 / 总数：一眼看出这个目录是被整段留下还是只留了几篇。
+             * 空目录在筛选态下命中恒为 0，写「0/0」像是「一篇都没剩」，
+             * 其实它本来就一篇没有 —— 统一写「空」，和树态一致。 */
+            if (blank) {
+                row.createSpan({ cls: "qf-wcount is-hit", text: "空" });
+            } else {
+                const hit = f.counts.get(node.relPath) || 0;
+                row.createSpan({ cls: "qf-wcount is-hit", text: hit + "/" + node.total });
+            }
         } else {
-            row.createSpan({ cls: "qf-wcount", text: String(node.total) });
+            row.createSpan({ cls: "qf-wcount", text: blank ? "空" : String(node.total) });
         }
-        row.title = node.relPath + (f ? " · 命中 " + (f.counts.get(node.relPath) || 0) + " / 共 " + node.total + " 篇" : " · " + node.total + " 篇");
+        row.title = node.relPath + (f ? " · 命中 " + (f.counts.get(node.relPath) || 0) + " / 共 " + node.total + " 篇" : (blank ? " · 空目录（还没有笔记）" : " · " + node.total + " 篇"));
         /* 右侧不再挂「+」：新建入口统一收到右键菜单，行里多一个按钮只会挡字。
          * 目录行的右键只有两项——新建笔记 / 删除目录。 */
         row.addEventListener("click", () => this.toggleFolder(node));
@@ -1920,11 +2082,15 @@ class FinderPanel {
         return row;
     }
 
-    /* 目录行右键：只放跟「这个目录」有关的两个动作 */
+    /* 目录行右键：只放跟「这个目录」有关的动作。
+     * 「创建文件夹」放在最前 —— 它最短、最常做（建个分类再往里写），
+     * 和「新建笔记」挨着，建完立刻能在树上看到那一行。 */
     folderMenu(e, node) {
         e.preventDefault();
         const rel = node.relPath || "";
         const menu = new obsidian_1.Menu();
+        menu.addItem((i) => i.setTitle("创建文件夹").setIcon("folder-plus")
+            .onClick(() => this.openFolderBar(rel)));
         menu.addItem((i) => i.setTitle("新建笔记").setIcon("file-plus")
             .onClick(() => this.openNewBar(rel)));
         /* 紧挨着「新建笔记」：不确定该放哪时，先要一份可复制的结构 + 提示词，
@@ -1936,11 +2102,38 @@ class FinderPanel {
         menu.showAtMouseEvent(e);
     }
 
+    /* 笔记行右键：和目录行同一套动作，只是「删除」针对这篇；
+     * 「创建文件夹」落在它所在的分类（和「新建笔记」同一个落点）。 */
+    noteMenu(e, item) {
+        e.preventDefault();
+        const parent = this.newNoteParentOf(item);
+        const menu = new obsidian_1.Menu();
+        menu.addItem((i) => i.setTitle("创建文件夹").setIcon("folder-plus")
+            .onClick(() => this.openFolderBar(parent)));
+        menu.addItem((i) => i.setTitle("新建笔记").setIcon("file-plus")
+            .onClick(() => this.openNewBar(parent)));
+        menu.addItem((i) => i.setTitle("新建笔记 · 让 AI 建议目录").setIcon("sparkles")
+            .onClick(() => this.openAiSuggest()));
+        menu.addItem((i) => i.setTitle("删除笔记").setIcon("trash-2")
+            .onClick(() => this.confirmDeleteNote(item)));
+        /* 复制出来喂给 AI 用：写「未完成」和「需复核」的文章时，最常见的下一步
+         * 就是把它整篇贴进网页版 AI。含元数据 = 让 AI 看到 status / 标签 / 摘要，
+         * 更能判断该补什么；不含 = 只给正文，省 token、也避免 AI 被旧摘要带偏。 */
+        menu.addSeparator();
+        menu.addItem((i) => i.setTitle("复制文章（含元数据）").setIcon("copy")
+            .onClick(() => this.copyArticle(item, true)));
+        menu.addItem((i) => i.setTitle("复制文章（不含元数据）").setIcon("copy")
+            .onClick(() => this.copyArticle(item, false)));
+        menu.showAtMouseEvent(e);
+    }
+
     /* 空白处右键。刻意保留灰掉的项：菜单形状和右键目录一样，
-     * 灰 = 「这件事需要先点中一个目录 / 一篇笔记」，不是「不支持」。 */
+     * 灰 = 「这件事需要先点中一个目录 / 一篇笔记」，不是「不支持」。
+     * 「创建文件夹」也灰：建在哪一层得先点中那个目录，空白处没有落点。 */
     blankMenu(e) {
         if (e && e.preventDefault) e.preventDefault();
         const menu = new obsidian_1.Menu();
+        menu.addItem((i) => i.setTitle("创建文件夹").setIcon("folder-plus").setDisabled(true));
         menu.addItem((i) => i.setTitle("新建笔记").setIcon("file-plus").setDisabled(true));
         menu.addItem((i) => i.setTitle("新建笔记 · 让 AI 建议目录").setIcon("sparkles")
             .onClick(() => this.openAiSuggest()));

@@ -249,6 +249,25 @@
     filter: brightness(1.08);
 }
 
+/* 条上那句「只建目录，不建笔记」/「将在 … 下建一篇 …」 */
+.qf-panel .qf-newbar-tip {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 46%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 10px;
+    color: var(--text-faint);
+}
+
+/* 文件夹模式：按钮换成次级色，免得和「创建笔记」按错（两者共用同一条、同一个位置） */
+.qf-panel .qf-newbar.is-folder .qf-newbar-ok {
+    color: var(--interactive-accent);
+    background: transparent;
+    border-color: var(--interactive-accent);
+}
+
 /* ---------- 筛选状态条（只在筛的时候出现） ---------- */
 
 /* 筛选是「在树上剪枝」：没命中的目录整段消失，很容易被误读成文件没了。
@@ -447,6 +466,20 @@
 
 /* 目录行右侧不再有「+」：新建入口统一走右键菜单（2026-12-09）。
  * 行里多一个按钮会挡目录名，而且「建到哪个目录」靠右键点的那一行决定更直觉。 */
+
+/* 空目录（3.2.7）：一个笔记都没有的目录也要露出来，否则形同虚设。
+ * 视觉上压低一档 —— 名字淡一点、计数位显示「空」而不是 0，
+ * 扫一眼就知道这里还没放东西，不用点进去确认。 */
+.qf-panel .qf-folder.is-blank .qf-wname {
+    color: var(--text-faint);
+    font-weight: 400;
+}
+
+.qf-panel .qf-folder.is-blank .qf-wcount {
+    color: var(--text-faint);
+    font-style: italic;
+    letter-spacing: 0.5px;
+}
 
 /* 笔记行 */
 .qf-panel .qf-note {
