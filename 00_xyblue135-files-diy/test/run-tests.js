@@ -801,8 +801,8 @@ function textOf(el) {
             GROUPS.length === 2 &&
             GROUPS[0].label === "文章结构判断" && GROUPS[1].label === "文章内容判断",
             GROUPS.map((g) => g.label).join(" | "));
-        ok("结构组 = 缺元 / 键名错误 / 内容校验 / 异名",
-            GROUPS[0].items.map((p) => p.label).join(",") === "缺元,键名错误,内容校验,异名",
+        ok("结构组 = 缺元 / 键名错误 / 内容校验 / 名字格式 / 异名",
+            GROUPS[0].items.map((p) => p.label).join(",") === "缺元,键名错误,内容校验,名字格式,异名",
             GROUPS[0].items.map((p) => p.label).join(" "));
         ok("内容组 = 未完成 / 内容过期需复核 / 空壳",
             GROUPS[1].items.map((p) => p.label).join(",") === "未完成,内容过期需复核,空壳",
@@ -812,7 +812,7 @@ function textOf(el) {
 
         panel.input.value = "";
         panel.render();
-        ok("命令条渲染出按钮（7 个条件 + 第三行的最近打开）",
+        ok("命令条渲染出按钮（8 个条件 + 第三行的最近打开）",
             panel.chips.length === PRESETS.length + 1, panel.chips.length + " 个");
         const labels = panel.chips.map((c) => c.el.textContent);
         ok("按钮文案与配置一致（条件按 PRESETS 顺序，最后是最近打开）",
@@ -1772,6 +1772,72 @@ function textOf(el) {
         panel.expandAll(false);
     }
 
+    /* ---- 14b. 文件名里带 `#` 时的打开方式（openLinkText 会把它当标题锚点） ----
+     * 真实事故：`AI 打包 ZIP 后中文文件名变成 #Uxxxx 的原因与解决方法.md`
+     * 点一下就被拆成「不存在的路径 + 标题」，Obsidian 当成未解析链接新建空 md，
+     * 同目录下冒出 `变成.md`、`变成 1.md` … `变成 4.md`。 */
+    console.log("\n=== 14b. 路径含 # 的打开方式 ===");
+    {
+        const openNoteFile = FilesDiyPlugin.openNoteFile;
+        ok("openNoteFile 已导出", typeof openNoteFile === "function");
+
+        const opened = [];
+        const linkCalls = [];
+        const origGetLeaf = workspace.getLeaf;
+        const origOpenLinkText = workspace.openLinkText;
+        workspace.openLinkText = (...args) => linkCalls.push(args);
+        workspace.getLeaf = (mode) => ({
+            openFile: (file) => { opened.push({ mode, file }); return Promise.resolve(); },
+        });
+
+        const hashPath = ROOT + "/01运维_0ai相关/AI的一些小问题/AI 打包 ZIP 后中文文件名变成 #Uxxxx 的原因与解决方法/AI 打包 ZIP 后中文文件名变成 #Uxxxx 的原因与解决方法.md";
+        const hashFile = { path: hashPath, basename: "AI 打包 ZIP 后中文文件名变成 #Uxxxx 的原因与解决方法" };
+        const hashItem = { path: hashPath, name: hashFile.basename, file: hashFile };
+
+        ok("带 # 的路径走 leaf.openFile（TFile 原样）",
+            openNoteFile(app, hashItem, false) === true &&
+            opened.length === 1 && opened[0].file === hashFile && opened[0].mode === false,
+            opened.map((x) => String(x.mode)).join(","));
+        ok("openLinkText 一次都没被调用（不会触发未解析链接建空文件）", linkCalls.length === 0,
+            "calls=" + linkCalls.length);
+
+        opened.length = 0;
+        openNoteFile(app, hashItem, "tab");
+        openNoteFile(app, hashItem, "split");
+        ok("ctrl 新标签 / shift 分屏 分别映射到 getLeaf('tab') / getLeaf('split')",
+            opened.length === 2 && opened[0].mode === "tab" && opened[1].mode === "split",
+            opened.map((x) => x.mode).join(","));
+
+        /* item 没带 file 时按 path 去 vault 里找 */
+        opened.length = 0;
+        const origGet = vault.getAbstractFileByPath;
+        let askedPath = null;
+        vault.getAbstractFileByPath = (p) => { askedPath = p; return hashFile; };
+        ok("item.file 缺失时按 path 查 vault", openNoteFile(app, { path: hashPath }, false) === true &&
+            askedPath === hashPath && opened.length === 1, String(askedPath));
+        vault.getAbstractFileByPath = origGet;
+
+        const panelCalls = [];
+        workspace.getLeaf = (mode) => ({
+            openFile: (file) => { panelCalls.push(file); return Promise.resolve(); },
+        });
+        panel.openItem(hashItem);
+        ok("面板点开（openItem）走的是 openFile，不是 openLinkText",
+            panelCalls.length === 1 && panelCalls[0] === hashFile && linkCalls.length === 0,
+            "openFile=" + panelCalls.length + " openLinkText=" + linkCalls.length);
+
+        /* 宿主没有 getLeaf（老桩 / 其它宿主）时返回 false，调用方回退 */
+        workspace.getLeaf = undefined;
+        ok("没有 getLeaf 时返回 false（可回退旧路径）", openNoteFile(app, hashItem, false) === false);
+        panel.openItem(hashItem);
+        ok("回退分支仍会调用 openLinkText", linkCalls.length === 1 && linkCalls[0][0] === hashPath,
+            JSON.stringify(linkCalls[0] || null));
+
+        workspace.getLeaf = origGetLeaf;
+        workspace.openLinkText = origOpenLinkText;
+        plugin.settings.recentNotes = [];
+    }
+
     /* ---- 15. 未知键（键名写错 / 外来模板） ---- */
     console.log("\n=== 15. 未知键 ===");
     {
@@ -2096,6 +2162,79 @@ function textOf(el) {
             made2.some((x) => /\/空目录测试 2$/.test(x)), made2.join(" | "));
 
         p2.destroy();
+    }
+
+    /* ---- 20. 名字格式校验（md 文件名 + 目录名，3.3.0） ----
+     * 用户要求：把名字校验加进「文章结构判断」，规则从严——空格等不能出现。 */
+    console.log("\n=== 20. 名字格式（md 文件名 + 目录名）===");
+    {
+        const N = FilesDiyPlugin.nameIssues;
+        const P = FilesDiyPlugin.pathNameIssues;
+        const ROOT = "00-files-diy-files-diy-files-diy-files-diy";
+
+        ok("干净名字通过（中文 + 数字 + _ - + & 括号都不算问题）",
+            N("docker_反代").fail.length === 0 && N("docker_反代").warn.length === 0 &&
+            N("udocker+Termux(Podroid)-QEMU&TCG_测试").fail.length === 0);
+        ok("半角空格判不合规", N("PyTorch 入门").fail.some((x) => x.indexOf("空白") >= 0));
+        ok("全角空格 / 制表符同样判不合规",
+            N("A\u3000B").fail.length > 0 && N("A\tB").fail.length > 0);
+        ok("# 判不合规（会被当标题锚点）",
+            N("c和c++和c#简单对比").fail.some((x) => x.indexOf("#") >= 0));
+        ok("% [ ] | ^ 判不合规",
+            ["a%b", "a[b", "a]b", "a|b", "a^b"].every((s) => N(s).fail.length > 0));
+        ok("Windows 非法字符 < > : \" \\ / ? * 判不合规",
+            ["a<b", "a>b", "a:b", "a\"b", "a\\b", "a/b", "a?b", "a*b"].every((s) => N(s).fail.length > 0));
+        ok("以 . 开头 / 结尾判不合规",
+            N(".hidden").fail.some((x) => x.indexOf("开头") >= 0) &&
+            N("v1.").fail.some((x) => x.indexOf("结尾") >= 0));
+        ok("名字里的 . 不算问题（Node.js / v1.2 合法）",
+            N("Node.js").fail.length === 0 && N("k8s1.34").fail.length === 0);
+        ok("超过 60 字符算 warn 不算 fail（边界 60 不告警）",
+            N("字".repeat(60)).warn.length === 0 && N("字".repeat(61)).fail.length === 0 &&
+            N("字".repeat(61)).warn.length === 1, JSON.stringify(N("字".repeat(61))));
+
+        ok("目录段有空格 -> 报「目录名」",
+            P(ROOT + "/分类/带 空格/带 空格.md", [ROOT]).fail.some((x) => x.indexOf("目录名") === 0));
+        ok("md 名字有空格 -> 报「笔记名」",
+            P(ROOT + "/分类/名字/名字 2.md", [ROOT]).fail.some((x) => x.indexOf("笔记名") === 0));
+        ok("白名单根目录自身带空格不参与校验",
+            P("root with space/分类/好名字/好名字.md", ["root with space"]).fail.length === 0);
+        ok("fu_jian 目录段跳过（只查笔记名）", P(ROOT + "/分类/fu_jian/好名字.md", [ROOT]).fail.length === 0);
+
+        /* 真库：能筛出带空格 / # 的笔记 */
+        const hits = index.search("@名字");
+        ok("@名字 能筛出真库里的名字不合规项（>0）", hits.length > 0, hits.length + " 篇");
+        ok("@名字 命中的每一篇都带 nameBad 且原因非空",
+            hits.every((r) => r.item.nameBad &&
+                (r.item.nameIssues.fail.length + r.item.nameIssues.warn.length) > 0), "");
+        const dashItem = index.items.find((i) => /#/.test(i.name));
+        ok("含 # 的真实笔记被 @名字 抓到并说明原因",
+            !!dashItem && dashItem.nameIssues.fail.some((x) => x.indexOf("#") >= 0) &&
+            hits.some((r) => r.item.path === dashItem.path),
+            dashItem ? dashItem.name : "库里没有含 # 的名字");
+        ok("@文件名 / @badname 与 @名字 同结果",
+            index.search("@文件名").length === hits.length && index.search("@badname").length === hits.length);
+        ok("@名字 不漏正常名字（干净 item 的 nameIssues 为空）",
+            index.items.filter((i) => !i.nameBad).every((i) => !i.nameIssues.fail.length && !i.nameIssues.warn.length));
+        ok("名字问题不混进元数据格式错（@格式 仍是 0）",
+            index.search("@格式").length === 0 && hits.length > 0);
+
+        const bf = index.parseQuery("@名字").flags;
+        ok("@名字 解析成 badname flag", bf.length === 1 && bf[0].type === "badname", JSON.stringify(bf));
+        ok("matchFlags: @名字 命中 nameIssues 非空、放过干净的",
+            index.matchFlags({ nameIssues: { fail: ["x"], warn: [] } }, bf) === true &&
+            index.matchFlags({ nameIssues: { fail: [], warn: [] } }, bf) === false);
+
+        const chip = panel.chips.find((c) => c.token === "@名字");
+        ok("命令条里有「名字格式」按钮且在结构组里",
+            !!chip && chip.el.textContent === "名字格式" &&
+            FilesDiyPlugin.PRESET_GROUPS[0].items.some((p) => p.token === "@名字" && p.label === "名字格式"));
+        ok("结构组 5 项、内容组仍 3 项",
+            FilesDiyPlugin.PRESET_GROUPS[0].items.length === 5 &&
+            FilesDiyPlugin.PRESET_GROUPS[1].items.length === 3);
+        const hitItem = hits.length ? hits[0].item : null;
+        ok("tooltip 给出名字不合规的具体原因",
+            !!hitItem && /名字不合规/.test(panel.tooltip(hitItem)));
     }
 
     console.log("\n" + "=".repeat(48));

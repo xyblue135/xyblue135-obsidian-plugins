@@ -223,6 +223,7 @@ const PRESET_GROUPS = [
             { label: "缺元", token: "@缺元", hint: "AI_title / AI_tags / AI_technical_depth / AI_summary_short 缺任一项" },
             { label: "键名错误", token: "@未知键", hint: "frontmatter 里有插件不认识的键（拼错最常见，如 visibilit / AI_tile）" },
             { label: "内容校验", token: "@格式", hint: "元数据内容正则校验：14 键里有值不合规（纯本地正则，不调用 AI）" },
+            { label: "名字格式", token: "@名字", hint: "md 文件名 / 所在目录名不合规：含空格、# % [ ] | ^ 等保留字符、以 . 开头/结尾、过长（>60 字）。只管结构，不改名" },
             { label: "异名", token: "@异名", hint: "文件名 ≠ 所在文件夹名（库里约定是「名字/名字.md」，对不上多半是放错了）" },
         ],
     },
@@ -588,6 +589,62 @@ function hasFormatProblem(issues) {
     return !!(issues.missing.length || issues.empty.length || issues.fail.length);
 }
 
+/* ---------------- 名字格式校验（md 文件名 + 所在路径上的目录名，逐段） ----------------
+ * 库里的约定是「分类/名字/名字.md」，博客 slug 又按路径算 md5，名字本身就是结构的一部分：
+ * 空格会被 AI 目录建议/链接解析拆段，`#` 会被当标题锚点（3.2.8 踩过），`%` 会撞 URL 编码，
+ * `[ ] | ^` 是 Obsidian 链接/表格语法保留字符，`< > : " \ / ? *` 是 Windows 非法字符。
+ * 规则从严：以上一律算 fail，过长（>60 字符）算 warn。只报告 + 可筛，不改名
+ * （改名会动正文里的相对链接和博客 URL，得人确认）。 */
+const NAME_MAX_LEN = 60;
+const NAME_RULES = [
+    { re: /[\s\u00a0\u3000]/, why: "不能有空格 / 空白" },
+    { re: /#/, why: "不能有 #（会被当成标题锚点）" },
+    { re: /%/, why: "不能有 %（会被当成 URL 编码）" },
+    { re: /[\[\]|^]/, why: "不能有 [ ] | ^（链接 / 表格语法保留字符）" },
+    { re: /[<>:"\\/?*]/, why: "不能有 < > : \" \\ / ? *（Windows 非法字符）" },
+];
+
+/* 单个名字（不带路径、不带 .md）-> { fail: [...], warn: [...] } */
+function nameIssues(raw) {
+    const s = String(raw == null ? "" : raw);
+    const out = { fail: [], warn: [] };
+    if (!s) return out;
+    for (const r of NAME_RULES) {
+        if (r.re.test(s)) out.fail.push(r.why);
+    }
+    if (/^\./.test(s)) out.fail.push("不能以 . 开头（会被当隐藏文件）");
+    if (/\.$/.test(s)) out.fail.push("不能以 . 结尾（Windows 不允许）");
+    /* 长度按码点数，别让 emoji / 生僻字被算成两个字符 */
+    const len = Array.from(s).length;
+    if (len > NAME_MAX_LEN) out.warn.push("过长（" + len + " 字符，建议 ≤" + NAME_MAX_LEN + "）");
+    return out;
+}
+
+/* 一篇笔记的库内路径逐段检查：每一层目录名 + md 文件名。
+ * 白名单根目录本身是用户配置，不参与；fu_jian 是约定目录，跳过。
+ * 返回的文案带「目录名「…」/ 笔记名「…」」前缀，直接用于 tooltip。 */
+function pathNameIssues(rel, roots) {
+    let scoped = String(rel == null ? "" : rel).replace(/\\/g, "/");
+    const list = normalizeWhitelist(roots);
+    let root = "";
+    for (const r of list) {
+        if ((scoped === r || scoped.indexOf(r + "/") === 0) && r.length > root.length) root = r;
+    }
+    if (root) scoped = scoped === root ? "" : scoped.slice(root.length + 1);
+    const segs = scoped.split("/").filter(Boolean);
+    const out = { fail: [], warn: [] };
+    for (let i = 0; i < segs.length; i++) {
+        const last = i === segs.length - 1;
+        const seg = last ? segs[i].replace(/\.md$/i, "") : segs[i];
+        if (!seg || seg === "fu_jian") continue;
+        const kind = last ? "笔记名" : "目录名";
+        const r = nameIssues(seg);
+        for (const why of r.fail) out.fail.push(kind + "「" + seg + "」" + why);
+        for (const why of r.warn) out.warn.push(kind + "「" + seg + "」" + why);
+    }
+    return out;
+}
+
 /* ---------------- Token 统计（原 char-count-updater 并入） ----------------
  * 口径与原插件逐字一致，避免存量值跳变：
  *   正文 = 去掉 frontmatter 后 replace(/\r\n/g, "\n")，再逐码点数字符；
@@ -723,6 +780,9 @@ class FilesDiyIndex {
              * 面板和报告永远不会各说各话。 */
             item.format = formatIssues(fm);
             item.formatBad = hasFormatProblem(item.format);
+            /* 名字格式：md 文件名 + 所在路径每一层目录名（白名单根不查），与元数据校验分开装 */
+            item.nameIssues = pathNameIssues(rel, roots);
+            item.nameBad = !!(item.nameIssues.fail.length || item.nameIssues.warn.length);
             items.push(item);
         }
         this.items = items;
@@ -786,6 +846,7 @@ class FilesDiyIndex {
      *   @长 @长2000                篇幅（token_count，裸 @长 默认 1500，p75 是 1799）
      *   @空 @短                    空壳（<50 字，新建后没动过的壳）/ 短文（<800 字）
      *   @异名 @同名                 文件名 vs 所在文件夹名（库里约定「名字/名字.md」）
+     *   @名字 @文件名 @badname       md 文件名 / 所在目录名不合规（空格、保留字符、过长）
      *   @未知键 @键名错误            frontmatter 里有插件不认的键（拼错、外来模板）
      *   @最近                      面板里最近点开过的（本地记录，最多 40 篇，按打开时间倒序）
      *   ~深度 ~篇幅 ~时间 ~名称      覆盖相关度排序
@@ -835,6 +896,9 @@ class FilesDiyIndex {
                 /* 结构体检：文件名与所在文件夹名一致（库里约定「名字/名字.md」） */
                 if (v === "异名" || v === "名不符" || v === "nomatch" || v === "mismatch") { out.flags.push({ type: "namesplit" }); continue; }
                 if (v === "同名" || v === "match") { out.flags.push({ type: "namesame" }); continue; }
+                /* 名字格式：md 文件名 / 所在目录名里有空格、保留字符，或过长 */
+                if (v === "名字" || v === "名字格式" || v === "文件名" || v === "目录名" ||
+                    v === "命名" || v === "badname") { out.flags.push({ type: "badname" }); continue; }
                 /* 使用记录（不是笔记内容）：面板里最近点开过的，最多 40 篇 */
                 if (v === "最近" || v === "最近打开" || v === "recentopen" || v === "seen") {
                     out.flags.push({ type: "recentopen" }); continue;
@@ -875,6 +939,9 @@ class FilesDiyIndex {
                 if (item.dirName && item.dirName === item.name) return false;
             } else if (f.type === "namesame") {
                 if (!item.dirName || item.dirName !== item.name) return false;
+            } else if (f.type === "badname") {
+                /* 名字格式：fail（空格/保留字符/点）与 warn（过长）都算命中 */
+                if (!item.nameIssues || !(item.nameIssues.fail.length || item.nameIssues.warn.length)) return false;
             } else if (f.type === "blank") {
                 /* 空目录：一个节点都没有（连空子目录都没有）。不写这一档的话
                  * text 里那句「空」会把「空目录」当成普通搜索词，@同名 会顺到它。 */
@@ -1320,6 +1387,33 @@ const VIEW_TYPE = "xyblue135-files-diy-view";
 const INDENT_STEP = 14;
 const INDENT_BASE = 6;
 
+/* 打开一篇笔记：拿 TFile 走 leaf.openFile，**不要**把 path 当链接文本喂给 openLinkText。
+ * openLinkText 会把 `#` 当标题锚点（path#heading）—— 文件名里带 `#` 时（例：`…变成 #Uxxxx 的原因与解决方法.md`）
+ * `#` 前面那截并不存在，Obsidian 就把这条未解析的链接当作「新建笔记」，
+ * 每点一次就在同目录生出一个空 md（`变成.md`、`变成 1.md`、`变成 2.md` …）。
+ * openFile 直接吃文件对象，路径原样使用、不经过链接语法解析。
+ * 返回 true = 已交给 leaf.openFile；false = 调用方回退到旧的 openLinkText。 */
+function openNoteFile(app, item, mode) {
+    const ws = app && app.workspace;
+    if (!ws || !item) return false;
+    let file = item.file || null;
+    if (!file && app.vault && typeof app.vault.getAbstractFileByPath === "function") {
+        file = app.vault.getAbstractFileByPath(item.path);
+    }
+    if (!file) return false;
+    let leaf = null;
+    try {
+        leaf = typeof ws.getLeaf === "function" ? ws.getLeaf(mode || false) : null;
+    } catch (e) { leaf = null; }
+    if (!leaf || typeof leaf.openFile !== "function") return false;
+    try {
+        Promise.resolve(leaf.openFile(file, { active: true })).catch(() => { });
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+
 class FinderPanel {
     constructor(host) {
         this.app = host.app;
@@ -1357,7 +1451,7 @@ class FinderPanel {
             attr: {
                 placeholder: this.compact
                     ? "筛选目录树：拼音 / @undone / /分类"
-                    : "筛选目录树：标题 / 拼音首字母(fxdl) / @undone / @unopen / @过时 / @空 / @异名 / @未知键 / @最近 / /分类 / #标签（多个条件用空格隔开即 AND）",
+                    : "筛选目录树：标题 / 拼音首字母(fxdl) / @undone / @unopen / @过时 / @空 / @异名 / @名字 / @未知键 / @最近 / /分类 / #标签（多个条件用空格隔开即 AND）",
                 spellcheck: "false",
                 autocomplete: "off",
             },
@@ -2281,6 +2375,9 @@ class FinderPanel {
         if (item.updated) bits.push("更新 " + fmtDate(item.updated));
         if (bits.length) { lines.push(""); lines.push(bits.join(" · ")); }
         if (item.missing && item.missing.length) lines.push("元数据缺：" + item.missing.join(" / "));
+        if (item.nameIssues && (item.nameIssues.fail.length || item.nameIssues.warn.length)) {
+            lines.push("名字不合规：" + item.nameIssues.fail.concat(item.nameIssues.warn).join("；"));
+        }
         if (item.freshNote) lines.push(item.freshNote);
         return lines.join("\n");
     }
@@ -2431,7 +2528,11 @@ class FinderPanel {
         this.plugin.recordRecent(item.path);
         this.markRecentRow(item);
         this.updateRecentChip();
-        this.app.workspace.openLinkText(item.path, "", mode);
+        /* 必须走 openNoteFile：路径里有 `#` 时 openLinkText 会把 `#` 当标题锚点，
+         * 解析失败反手新建一个空 md（详见 openNoteFile 注释）。 */
+        if (!openNoteFile(this.app, item, mode)) {
+            this.app.workspace.openLinkText(item.path, "", mode);
+        }
     }
 
     /* 就地给刚点的那一行加标记，不整棵重绘 —— 重绘会动滚动位置。
@@ -3089,7 +3190,9 @@ class FormatReportModal extends obsidian_1.Modal {
             const link = head.createEl("a", { text: row.item.rel });
             link.addEventListener("click", (e) => {
                 if (e && e.preventDefault) e.preventDefault();
-                try { this.app.workspace.openLinkText(row.item.path, "", false); } catch (err) { }
+                try {
+                    if (!openNoteFile(this.app, row.item, false)) this.app.workspace.openLinkText(row.item.path, "", false);
+                } catch (err) { }
             });
             const issue = row.issues;
             const line = (tag, cls, items, render) => {
@@ -3792,6 +3895,7 @@ module.exports = FilesDiyPlugin;
 /* 供离线测试与预览脚本复用（Obsidian 只用上面的类，不看这些） */
 module.exports.FinderPanel = FinderPanel;
 module.exports.FilesDiyIndex = FilesDiyIndex;
+module.exports.openNoteFile = openNoteFile;
 module.exports.normalizeFreshness = normalizeFreshness;
 module.exports.FRESH_LABEL = FRESH_LABEL;
 module.exports.PRESETS = PRESETS;
@@ -3812,6 +3916,10 @@ module.exports.unknownKeys = unknownKeys;
 module.exports.KNOWN_EXTRA_KEYS = KNOWN_EXTRA_KEYS;
 module.exports.editDistance = editDistance;
 module.exports.hasFormatProblem = hasFormatProblem;
+/* 名字格式校验（md 文件名 + 目录名） */
+module.exports.nameIssues = nameIssues;
+module.exports.pathNameIssues = pathNameIssues;
+module.exports.NAME_MAX_LEN = NAME_MAX_LEN;
 module.exports.DeleteConfirmModal = DeleteConfirmModal;
 module.exports.FormatReportModal = FormatReportModal;
 /* AI 建议目录（纯离线：拼文本 + 解析路径） */
