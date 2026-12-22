@@ -238,7 +238,7 @@ function textOf(el) {
         for (const c of node.children) {
             if (c.type === "folder") {
                 folders++;
-                if (c.name === "fu_jian" || c.relPath.split("/").indexOf("fu_jian") >= 0) fujianNodes.push(c.relPath);
+                if (c.name === "files" || c.relPath.split("/").indexOf("files") >= 0) fujianNodes.push(c.relPath);
                 // 压平检查：目录里只有一篇同名笔记，说明压平漏了
                 if (c.children.length === 1 && c.children[0].type === "note" && c.children[0].name === c.name) {
                     flatMiss.push(c.relPath);
@@ -246,14 +246,14 @@ function textOf(el) {
                 walk(c, depth + 1);
             } else {
                 notes++;
-                if (c.name === "fu_jian") fujianNodes.push(c.relPath);
+                if (c.name === "files") fujianNodes.push(c.relPath);
             }
             maxDepth = Math.max(maxDepth, depth);
         }
     })(tree, 1);
 
     ok("树里笔记数 = 索引条数", notes === index.items.length, notes + " vs " + index.items.length);
-    ok("树里没有任何 fu_jian 节点", fujianNodes.length === 0, fujianNodes.length ? "漏了 " + fujianNodes.slice(0, 3) : "0 个");
+    ok("树里没有任何 files 节点", fujianNodes.length === 0, fujianNodes.length ? "漏了 " + fujianNodes.slice(0, 3) : "0 个");
     ok("同名目录已压平（无多余一层）", flatMiss.length === 0, flatMiss.length ? "漏压 " + flatMiss.slice(0, 3) : "0 个");
     ok("树深度 <= 6", maxDepth <= 6, "最深 " + maxDepth + " 层");
     ok("目录数 < 笔记数（说明压平生效）", folders < notes, folders + " 目录 vs " + notes + " 篇");
@@ -1127,9 +1127,9 @@ function textOf(el) {
         ok("提交后按「分类/名字/名字.md」落盘",
             writes.indexOf("file:" + ROOT + "/0_代码/我的新文章/我的新文章.md") >= 0,
             writes.join(" | "));
-        ok("新建笔记同时建好空 fu_jian 附件仓",
-            writes.indexOf("dir:" + ROOT + "/0_代码/我的新文章/fu_jian") >= 0,
-            writes.filter((w) => w.endsWith("/fu_jian")).join(" | "));
+        ok("新建笔记同时建好空 files 附件仓",
+            writes.indexOf("dir:" + ROOT + "/0_代码/我的新文章/files") >= 0,
+            writes.filter((w) => w.endsWith("/files")).join(" | "));
         ok("提交后新建条自己收起", panel.newbarEl.hasClass("is-hidden"));
         panel.openNewBar("");
         panel.newbarInput.value = "  ";
@@ -1238,7 +1238,7 @@ function textOf(el) {
             ok("笔记行右键里没有「在新标签页打开 / 生成元数据 / 复制路径」",
                 !nTitles.some((t) => /标签页|生成元数据|复制路径|展开/.test(t)), nTitles.join(" | "));
 
-            /* 载体：压平后的笔记行代表「分类/名字/名字.md + 同目录 fu_jian/」 */
+            /* 载体：压平后的笔记行代表「分类/名字/名字.md + 同目录 files/」 */
             const carrier = panel.noteCarrier(item);
             ok("笔记载体指向整个文章目录",
                 carrier.kind === "folder" && carrier.path === item.dirRel,
@@ -1255,12 +1255,12 @@ function textOf(el) {
             const text = textOf(modal.contentEl);
             ok("确认框写明要删的路径", text.indexOf(item.dirRel) >= 0, item.dirRel);
             ok("确认框统计了篇数", /1 篇笔记/.test(text), text.slice(0, 160));
-            ok("确认框有 fu_jian / 回收站警告",
-                /fu_jian/.test(text) && /回收站/.test(text), text.slice(0, 200));
+            ok("确认框有 files / 回收站警告",
+                /files/.test(text) && /回收站/.test(text), text.slice(0, 200));
             modal.close();
             ok("只打开确认框不会真删", (vault.trashed || []).length === 0);
 
-            /* 点「删除」才真的进回收站（整个目录，含 fu_jian） */
+            /* 点「删除」才真的进回收站（整个目录，含 files） */
             vault.trashed = [];
             const modal2 = panel.confirmDeleteNote(item);
             modal2.confirmBtn.dispatch("click", { preventDefault() { } });
@@ -1599,9 +1599,9 @@ function textOf(el) {
         ok("点「新建」直接建到 AI 给的目录里",
             writes2.indexOf("file:" + ROOT + "/0_代码/代码_c_c++/基础知识/AI 建议的目录/AI 建议的目录.md") >= 0,
             writes2.join(" | "));
-        ok("同时建好那篇的空 fu_jian 附件仓",
-            writes2.indexOf("dir:" + ROOT + "/0_代码/代码_c_c++/基础知识/AI 建议的目录/fu_jian") >= 0,
-            writes2.filter((w) => w.endsWith("/fu_jian")).join(" | "));
+        ok("同时建好那篇的空 files 附件仓",
+            writes2.indexOf("dir:" + ROOT + "/0_代码/代码_c_c++/基础知识/AI 建议的目录/files") >= 0,
+            writes2.filter((w) => w.endsWith("/files")).join(" | "));
         /* 落盘的字节也要看：上次 fix-metadata 就是「只改了头、正文全丢」 */
         ok("模板笔记落盘带 14 键、正文留空（不写 # 标题）",
             FilesDiyPlugin.NOTE_TEMPLATE_KEYS.every((k) => written.indexOf(k.split(":")[0] + ":") >= 0) &&
@@ -2014,7 +2014,7 @@ function textOf(el) {
         const p2 = new Panel({ app, plugin, containerEl: harness.makeEl(), compact: true });
         p2.mount();
 
-        /* 1) 真库里的空目录都进树；fu_jian 永远不进 */
+        /* 1) 真库里的空目录都进树；files 永远不进 */
         const t = p2.index.tree();
         const rels = [];
         const walk = (node) => {
@@ -2036,8 +2036,8 @@ function textOf(el) {
         walkB(t);
         ok("树里有「一篇笔记都没有」的空目录（不是被整段剃掉）",
             blankTree.length > 0, blankTree.length + " 个，例：" + (blankTree[0] || "无"));
-        ok("fu_jian 附件仓一律不进树", !rels.some((r) => r.split("/").indexOf("fu_jian") >= 0),
-            rels.filter((r) => r.split("/").indexOf("fu_jian") >= 0).slice(0, 2).join(",") || "干净");
+        ok("files 附件仓一律不进树", !rels.some((r) => r.split("/").indexOf("files") >= 0),
+            rels.filter((r) => r.split("/").indexOf("files") >= 0).slice(0, 2).join(",") || "干净");
         ok("空目录的 total 是 0（目录行会写「空」）",
             blankTree.every((rp) => {
                 let hit = null;
@@ -2136,8 +2136,8 @@ function textOf(el) {
         }
         /* 只关心「新建」那一次调用（ensureFolder 会顺手检查父目录；这里父目录已存在） */
         const created = made.filter((x) => /\/空目录测试$/.test(x));
-        ok("Enter 建的是文件夹而不是笔记（没有 .md、没有 fu_jian）",
-            created.length === 1 && !made.some((x) => /\.md$|fu_jian/.test(x)),
+        ok("Enter 建的是文件夹而不是笔记（没有 .md、没有 files 目录）",
+            created.length === 1 && !made.some((x) => /\.md$/.test(x) || /(^|\/)files(\/|$)/.test(x)),
             made.join(" | "));
         ok("建完关掉新建条", p2.newbarEl.hasClass("is-hidden") && p2.newbarKind === "note");
 
@@ -2199,7 +2199,7 @@ function textOf(el) {
             P(ROOT + "/分类/名字/名字 2.md", [ROOT]).fail.some((x) => x.indexOf("笔记名") === 0));
         ok("白名单根目录自身带空格不参与校验",
             P("root with space/分类/好名字/好名字.md", ["root with space"]).fail.length === 0);
-        ok("fu_jian 目录段跳过（只查笔记名）", P(ROOT + "/分类/fu_jian/好名字.md", [ROOT]).fail.length === 0);
+        ok("files 目录段跳过（只查笔记名）", P(ROOT + "/分类/files/好名字.md", [ROOT]).fail.length === 0);
 
         /* 真库：能筛出带空格 / # 的笔记 */
         const hits = index.search("@名字");

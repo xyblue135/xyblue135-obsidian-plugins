@@ -76,7 +76,7 @@ function walkMd(root) {
         for (const e of ents) {
             const p = path.join(dir, e.name);
             if (e.isDirectory()) {
-                if (e.name === ".obsidian" || e.name === "fu_jian" || e.name === ".git") continue;
+                if (e.name === ".obsidian" || e.name === "files" || e.name === ".git") continue;
                 rec(p);
             } else if (e.name.toLowerCase().endsWith(".md")) {
                 out.push(p);
@@ -133,7 +133,7 @@ class FakeVault {
         } catch (e) { }
         return null;
     }
-    /* getFiles = 全部文件（含非 md / fu_jian 附件），删除确认框靠它统计数量 */
+    /* getFiles = 全部文件（含非 md / files 附件），删除确认框靠它统计数量 */
     getFiles() {
         const out = [];
         (function rec(dir) {

@@ -124,7 +124,7 @@ function ok(name, cond, detail) {
 
     /* 空文件夹：树由笔记长出来，空目录必须另外从 getAllLoadedFiles 补进来。
      * 真库当前 6 个空目录（新建笔记子目录、刚建好还没放东西的分类等），一律要能看见；
-     * 但 total 必须是 0（一个笔记都不算），且任何一个都不能是 fu_jian。 */
+     * 但 total 必须是 0（一个笔记都不算），且任何一个都不能是 files。 */
     const tree = index.tree();
     const blanks = [];
     (function walk(n) {
@@ -138,7 +138,7 @@ function ok(name, cond, detail) {
         "实际 " + blanks.length + (blanks.length ? "：" + blanks.map((b) => b.name).join(" / ") : ""));
     ok("空文件夹 total = 0（不冒充笔记）", blanks.every((b) => b.total === 0),
         blanks.filter((b) => b.total).map((b) => b.name + "=" + b.total).join(",") || "全是 0");
-    ok("空文件夹里没有 fu_jian", blanks.every((b) => b.name !== "fu_jian"),
+    ok("空文件夹里没有 files", blanks.every((b) => b.name !== "files"),
         blanks.map((b) => b.name).join(","));
     /* 节点级 @空目录 不返回笔记（笔记永远不是空目录），面板侧的空白数由 buildFilter 给 */
     ok("@空目录 在索引层返回 0 篇（空目录不是笔记）", index.search("@空目录").length === 0,

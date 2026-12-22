@@ -621,7 +621,7 @@ function nameIssues(raw) {
 }
 
 /* 一篇笔记的库内路径逐段检查：每一层目录名 + md 文件名。
- * 白名单根目录本身是用户配置，不参与；fu_jian 是约定目录，跳过。
+ * 白名单根目录本身是用户配置，不参与；files 是约定目录，跳过。
  * 返回的文案带「目录名「…」/ 笔记名「…」」前缀，直接用于 tooltip。 */
 function pathNameIssues(rel, roots) {
     let scoped = String(rel == null ? "" : rel).replace(/\\/g, "/");
@@ -636,7 +636,7 @@ function pathNameIssues(rel, roots) {
     for (let i = 0; i < segs.length; i++) {
         const last = i === segs.length - 1;
         const seg = last ? segs[i].replace(/\.md$/i, "") : segs[i];
-        if (!seg || seg === "fu_jian") continue;
+        if (!seg || seg === "files") continue;
         const kind = last ? "笔记名" : "目录名";
         const r = nameIssues(seg);
         for (const why of r.fail) out.fail.push(kind + "「" + seg + "」" + why);
@@ -799,7 +799,7 @@ class FilesDiyIndex {
     }
 
     /* 白名单里「真实存在」的目录（相对库根的完整路径）。
-     * 只用来补树上那些没有笔记的空目录；fu_jian 与任何 .. / . 段一律跳过。
+     * 只用来补树上那些没有笔记的空目录；files 与任何 .. / . 段一律跳过。
      * 真实库走 `vault.getAllLoadedFiles()`；离线 harness 没有这个接口时用
      * FakeFolder 兜底；两者都没有就当「没有空目录」，不让整棵树挂掉。 */
     scanFolders() {
@@ -811,7 +811,7 @@ class FilesDiyIndex {
             const s = String(p || "").replace(/^\/+|\/+$/g, "");
             if (!s || !isDir) return;
             if (!pathInWhitelist(s, roots)) return;
-            if (s.split("/").indexOf("fu_jian") >= 0) return;
+            if (s.split("/").indexOf("files") >= 0) return;
             out.push(s);
         };
         for (const f of all || []) {
@@ -1089,8 +1089,8 @@ class FilesDiyIndex {
     }
 
     /* ---------------- 目录树（面板用） ----------------
-     * 目标：只看见「分类 -> 文章」两层，看不见 fu_jian、看不见附件。
-     * 关键一步是压平：库里每篇都是 `文章名/文章名.md` + 同级 fu_jian/，
+     * 目标：只看见「分类 -> 文章」两层，看不见 files、看不见附件。
+     * 关键一步是压平：库里每篇都是 `文章名/文章名.md` + 同级 files/，
      * 只过滤附件的话树上每篇还多套一层同名目录，和原文件树一样啰嗦。 */
     tree() {
         this.ensure();
@@ -1133,7 +1133,7 @@ class FilesDiyIndex {
         /* 一篇笔记都没有的目录也要露出来 —— 刚「创建文件夹」之后它是个空壳，
          * 如果树上不显示，人就以为没建成功。做法：把白名单里的真目录补进来
          * （笔记所在的目录上面各层本来就已经在了，这里只新增「不在索引里」的那些）。
-         * fu_jian 是附件仓，永远不露。 */
+         * files 是附件仓，永远不露。 */
         for (const p of this.scanFolders()) folderOf(p);
 
         // 压平：目录里只有一篇同名笔记 -> 直接变成笔记节点
@@ -1374,7 +1374,7 @@ function resolveDirAgainst(path, allDirs) {
     return { path: out.join("/"), fixes };
 }
 /* ---------------- 面板主体（左侧栏视图 / 弹窗 共用） ----------------
- * 左侧栏版：常驻的干净目录树（无 fu_jian、无附件），顶部一个搜索框。
+ * 左侧栏版：常驻的干净目录树（无 files、无附件），顶部一个搜索框。
  * 弹窗版：宽面板，搜索优先（结果带目录/标签等更多信息）。
  * 两者共用 FinderPanel，只是 compact 标志与宿主不同。 */
 
@@ -1639,7 +1639,7 @@ class FinderPanel {
         }
     }
 
-    /* 真正落盘：目录不存在就逐层建，然后写正文 + 空的 fu_jian/。
+    /* 真正落盘：目录不存在就逐层建，然后写正文 + 空的 files/。
      * content 省略时用 14 键模板（右键新建）；给了就用它（导入现成 md）。 */
     async createNoteAt(folder, rawName, content) {
         const name = sanitizeNoteName(rawName);
@@ -1651,10 +1651,10 @@ class FinderPanel {
         while (vault.getAbstractFileByPath(path)) path = newNotePath(base, name + " " + i++);
         const dir = path.slice(0, path.lastIndexOf("/"));
         if (dir) await this.ensureFolder(dir);
-        /* 每篇自带附件仓：同名目录下建一个空的 fu_jian/。
-         * 配合 Obsidian 原生附件目录 ./fu_jian，粘贴时就地落位，不依赖任何附件插件；
+        /* 每篇自带 `files/`：同名目录下必有一个，空着也建（附件 + metadata.json 都放这里）。
+         * 配合 Obsidian 原生附件目录 ./files，粘贴时就地落位，不依赖任何附件插件；
          * 粘贴图片/附件时目录已经是现成的。 */
-        await this.ensureFolder(dir ? dir + "/fu_jian" : "fu_jian");
+        await this.ensureFolder(dir ? dir + "/files" : "files");
         const file = await vault.create(path, content || newNoteContent(name, new Date()));
         this.index.markDirty();
         this.render();
@@ -1681,7 +1681,7 @@ class FinderPanel {
         }
     }
 
-    /* 只建一个空目录（就字面意思：不写任何 md、不建 fu_jian）。建完立刻
+    /* 只建一个空目录（就字面意思：不写任何 md、不建 files）。建完立刻
      * markDirty + 重绘：空目录现在也会出现在树上（行尾标「空」），落盘后一眼就能看见。 */
     async commitNewFolder() {
         const raw = String((this.newbarInput && this.newbarInput.value) || "");
@@ -2608,8 +2608,8 @@ class FinderPanel {
         done(false);
     }
 
-    /* 一篇笔记的「载体」：库里是 分类/文章名/文章名.md + 同目录 fu_jian/。
-     * 目录名与笔记名一致 = 这篇代表整个文章目录，删除要连 fu_jian 一起删；
+    /* 一篇笔记的「载体」：库里是 分类/文章名/文章名.md + 同目录 files/。
+     * 目录名与笔记名一致 = 这篇代表整个文章目录，删除要连 files 一起删；
      * 名字不一致（分类/子目录/a.md 这种）就只针对文件本身。 */
     noteCarrier(item) {
         const dir = item.dirRel || "";
@@ -2639,7 +2639,7 @@ class FinderPanel {
         return this.openDeleteConfirm({ title: "删除这个目录", path: node.relPath, kind: "folder" });
     }
 
-    /* 统计要删掉的东西：md 几篇、附件几个（fu_jian 里那些）。
+    /* 统计要删掉的东西：md 几篇、附件几个（files 里那些）。
      * 确认框必须把这个数字说出来 —— 「删一整个目录」和「删一个文件」差得太远。 */
     deleteStats(path) {
         const vault = this.app.vault;
@@ -2685,7 +2685,7 @@ class FinderPanel {
 
 /* ---------------- 删除确认 ----------------
  * 删除是不可逆的，所以每次都在这里停一下：写清楚「删哪个路径」「几篇笔记几个附件」
- * 「fu_jian 也一起没了」，确认按钮才是红色警告样式。 */
+ * 「files 也一起没了」，确认按钮才是红色警告样式。 */
 
 /* ---------------- 「让 AI 建议目录」弹窗 ----------------
  * 纯离线：只生成文本、解析回填，**不发任何网络请求、不读 API Key**。
@@ -3125,7 +3125,7 @@ class DeleteConfirmModal extends obsidian_1.Modal {
 
         contentEl.createEl("div", {
             cls: "qf-confirm-warn",
-            text: "⚠️ 会连同目录里的 fu_jian 附件一起删掉，Obsidian 里没有撤销。文件进系统回收站，需要时去回收站找回。",
+            text: "⚠️ 会连同目录里的 files/（附件 + metadata.json）一起删掉，Obsidian 里没有撤销。文件进系统回收站，需要时去回收站找回。",
         });
 
         const bar = contentEl.createDiv({ cls: "qf-confirm-btns" });
